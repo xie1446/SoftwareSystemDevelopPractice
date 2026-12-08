@@ -111,7 +111,7 @@ def run_engine(con, *, year, ver, run_code, oper="阶段二推演"):
             g = grad_of(c["total_score"], L, G1, STEP)
             if not book.take(pl["plan_id"]):
                 _log(con, run_id, 1, g, 1, pl["plan_id"], c["student_id"],
-                     "REJECT", "N-06", book.remain(pl["plan_id"]), book.remain(pl["plan_id"]))
+                     "REJECT", "N-08", book.remain(pl["plan_id"]), book.remain(pl["plan_id"]))
                 continue
             seq_map[pl["plan_id"]] = seq_map.get(pl["plan_id"], 0) + 1
             n = seq_map[pl["plan_id"]]
@@ -127,20 +127,25 @@ def run_engine(con, *, year, ver, run_code, oper="阶段二推演"):
             for g in range(1, bands + 1):
                 for k in range(1, BATCH_CAP[b] + 1):
                     for pl in by_batch[b]:
-                        if book.remain(pl["plan_id"]) <= 0:
-                            continue
                         cands = fetch_candidates(
                             con, run_id=run_id, batch=b, grad_no=g, vol_no=k,
                             school_id=pl["school_id"], ctrl_line=pl["ctrl_line"],
                             base_l=L, base_g1=G1, step=STEP, junior_id=pl["junior_id"])
                         if not cands:
                             continue
+                        if book.remain(pl["plan_id"]) <= 0:
+                            # 进轮时余额已是 0：名额在更低志愿序号的轮次就被用光（N-07，不计轮次）
+                            for c in cands:
+                                _log(con, run_id, b, g, k, pl["plan_id"], c["student_id"],
+                                     "REJECT", "N-07", 0, 0)
+                            continue
                         rounds += 1
                         before = book.remain(pl["plan_id"])
                         for c in cands:
                             if not book.take(pl["plan_id"]):
+                                # 本轮前面的候选已把余额用光：同轮次排序靠后（N-08）
                                 _log(con, run_id, b, g, k, pl["plan_id"], c["student_id"],
-                                     "REJECT", "N-06",
+                                     "REJECT", "N-08",
                                      book.remain(pl["plan_id"]), book.remain(pl["plan_id"]))
                                 continue
                             seq_map[pl["plan_id"]] = seq_map.get(pl["plan_id"], 0) + 1
