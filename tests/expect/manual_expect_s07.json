@@ -1,0 +1,26 @@
+{
+  "dataset": "s07_quota_isolate",
+  "params": {"L": 600, "G1": 720, "delta": 40, "grad_cnt": 3, "grad_bands": 4,
+             "ctrl": {"1": 650, "2": 620, "3": 600, "4": 600},
+             "vol_cap": {"1": 1, "2": 3, "3": 6, "4": 6}},
+  "written_at": "2026-12-09T00:02:20+08:00",
+  "written_by": "M2",
+  "source": "人工推演（S07 名额分配隔离，R-TD-04/05）：H 校二批按初中拆 C1、C2 各 1 个名额；C1 有 710、700 两人，C2 只有 705 一人",
+  "expected": {
+    "admitted_count": 2,
+    "unrecruited": [{"student_id": "b", "reason": "N-08"}],
+    "plans": [
+      {"plan": "H-2-名额分配-C1", "init": 1, "in": 0, "eff": 1, "admitted": 1,
+       "remain": 0, "min_score": 710,
+       "last": {"student_id": "a", "score": 710, "vol": 1, "seq": 1}},
+      {"plan": "H-2-名额分配-C2", "init": 1, "in": 0, "eff": 1, "admitted": 1,
+       "remain": 0, "min_score": 705,
+       "last": {"student_id": "c", "score": 705, "vol": 1, "seq": 1}}
+    ],
+    "admissions": [
+      {"student_id": "a", "plan": "H-2-名额分配-C1", "batch": 2, "vol": 1, "seq": 1},
+      {"student_id": "c", "plan": "H-2-名额分配-C2", "batch": 2, "vol": 1, "seq": 1}
+    ],
+    "transfers": []
+  }
+}

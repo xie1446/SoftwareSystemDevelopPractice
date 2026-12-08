@@ -60,7 +60,8 @@ def s00_db(empty_db) -> pathlib.Path:
     try:
         con.execute(
             "INSERT INTO sys_version (year, ver, base_l, base_g1, grad_step, grad_cnt,"
-            " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4) VALUES (2027,1,600,720,40,3,650,620,600,600)")
+            " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, status)"
+            " VALUES (2027,1,600,720,40,3,650,620,600,600,1)")
         con.executemany(
             "INSERT INTO school (school_id, school_name, school_type, district, recv_batch,"
             " zz_flag, total_quota) VALUES (?,?,?,?,?,?,?)",

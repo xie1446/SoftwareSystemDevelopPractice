@@ -1,0 +1,71 @@
+{
+  "dataset": "s01_grad_first",
+  "params": {
+    "L": 600,
+    "G1": 720,
+    "delta": 40,
+    "grad_cnt": 3,
+    "grad_bands": 4,
+    "ctrl": {
+      "1": 650,
+      "2": 620,
+      "3": 600,
+      "4": 600
+    },
+    "vol_cap": {
+      "1": 1,
+      "2": 3,
+      "3": 6,
+      "4": 6
+    }
+  },
+  "written_at": "2026-12-09T00:19:31+08:00",
+  "written_by": "M2",
+  "source": "人工推演（S01 梯度优先；志愿 1 指向 B 校（初始 0 个名额，构造“先被挤掉”），保证志愿序号从 1 起连续（P-05）",
+  "expected": {
+    "admitted_count": 1,
+    "unrecruited": [
+      {
+        "student_id": "G2S",
+        "reason": "N-07"
+      }
+    ],
+    "plans": [
+      {
+        "plan": "A-3-统招",
+        "init": 1,
+        "in": 0,
+        "eff": 1,
+        "admitted": 1,
+        "remain": 0,
+        "min_score": 730,
+        "last": {
+          "student_id": "G1S",
+          "score": 730,
+          "vol": 2,
+          "seq": 1
+        }
+      },
+      {
+        "plan": "B-3-统招",
+        "init": 0,
+        "in": 0,
+        "eff": 0,
+        "admitted": 0,
+        "remain": 0,
+        "min_score": null,
+        "last": null
+      }
+    ],
+    "admissions": [
+      {
+        "student_id": "G1S",
+        "plan": "A-3-统招",
+        "batch": 3,
+        "vol": 2,
+        "seq": 1
+      }
+    ],
+    "transfers": []
+  }
+}
