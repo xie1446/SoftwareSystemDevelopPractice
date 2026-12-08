@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""灌入小数据集（对应说明书 5.2 / 5.3）：
+r"""灌入小数据集（对应说明书 5.2 / 5.3）：
 4 所高中 + 2 所初中 + 16 名考生 + 11 条计划 + 70 条志愿 + 3 条自招资格。
 
 前置：先跑过 scripts/init_db.py 建库。
@@ -11,6 +11,11 @@
 import pathlib
 import sqlite3
 import sys
+
+try:                       # GBK 控制台下特殊字符不应让程序崩掉
+    sys.stdout.reconfigure(errors="replace")
+except Exception:          # 已重定向或老版本解释器时忽略
+    pass
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DB_PATH = ROOT / "data" / "zk_sim.db"
@@ -80,7 +85,7 @@ ZZ_QUAL = {"H1": {"K01": 1, "K02": 2, "K04": 3}}
 
 
 def build_plans():
-    """按 R-PL-01 切分：一批 P×10%（有自招资格才切），二批 P×50%，三批 P−一批−二批。"""
+    """按 R-PL-01 切分：一批 P×10%（有自招资格才切），二批 P×50%，三批 P-一批-二批。"""
     rows = []
     for sid, _, stype, _, recv, zz, total in SCHOOLS:
         if stype != "H":
@@ -194,6 +199,15 @@ def main() -> int:
         if (n_school, n_stu, n_plan, n_vol, n_zz, total_quota) != (6, 16, 11, 70, 3, 34):
             print("\n[err ] 数量与预期不符（应为 6/16/11/70/3/34）")
             return 3
+
+        # 记下数据哈希（P-12 用它判断“跑之前的数据有没有被动过”）
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+        from engine.precheck import data_hash  # noqa: E402
+
+        h = data_hash(con, YEAR, VER)
+        con.execute("UPDATE sys_version SET data_hash=? WHERE year=? AND ver=?", (h, YEAR, VER))
+        con.commit()
+        print(f"[ok  ] data_hash {h[:16]}…（P-12 比对用）")
 
         print("\n灌数完成，与说明书 5.2 / 5.3 一致。")
     finally:

@@ -26,7 +26,7 @@ CREATE TABLE sys_version (
   data_hash    TEXT,
   status       INTEGER NOT NULL DEFAULT 0,
   remark       TEXT,
-  created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   published_at TEXT,
   PRIMARY KEY (year, ver),
   CONSTRAINT ck_ver_line CHECK (base_l < base_g1),
@@ -43,7 +43,7 @@ CREATE TABLE school (
   zz_flag      INTEGER NOT NULL DEFAULT 0,
   total_quota  INTEGER,
   status       INTEGER NOT NULL DEFAULT 1,
-  created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   PRIMARY KEY (school_id),
   CONSTRAINT ck_school_type  CHECK (school_type IN ('H','J')),
   CONSTRAINT ck_school_batch CHECK (
@@ -63,7 +63,7 @@ CREATE TABLE student (
   year         INTEGER NOT NULL,
   ver          INTEGER NOT NULL,
   status       INTEGER NOT NULL DEFAULT 1,
-  created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   PRIMARY KEY (student_id),
   CONSTRAINT uk_stu_tie   UNIQUE (year, ver, total_score, tie_no),
   CONSTRAINT fk_stu_junior FOREIGN KEY (junior_id) REFERENCES school (school_id),
@@ -82,7 +82,7 @@ CREATE TABLE volunteer (
   school_id      TEXT NOT NULL,
   valid_flag     INTEGER NOT NULL DEFAULT 1,
   invalid_reason TEXT,
-  created_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   PRIMARY KEY (student_id, batch, vol_no),
   CONSTRAINT fk_v_stu    FOREIGN KEY (student_id) REFERENCES student (student_id),
   CONSTRAINT fk_v_school FOREIGN KEY (school_id)  REFERENCES school (school_id),
@@ -105,7 +105,7 @@ CREATE TABLE plan (
   init_quota   INTEGER NOT NULL,
   ctrl_line    INTEGER NOT NULL,
   status       INTEGER NOT NULL DEFAULT 1,
-  created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   -- 生成列：把 NULL 归一成 '-'，才能进唯一键（SQLite 里 NULL 互不相等）
   junior_key   TEXT GENERATED ALWAYS AS (IFNULL(junior_id, '-')) STORED,
   CONSTRAINT uk_plan UNIQUE (year, ver, school_id, batch, category, junior_key),
@@ -131,7 +131,7 @@ CREATE TABLE zz_qualification (
   qual_status    INTEGER NOT NULL DEFAULT 1,
   rank_no        INTEGER NOT NULL,
   score_snapshot INTEGER,
-  created_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   PRIMARY KEY (student_id, school_id),
   CONSTRAINT uk_zz_rank    UNIQUE (school_id, rank_no),
   CONSTRAINT fk_zz_stu     FOREIGN KEY (student_id) REFERENCES student (student_id),
@@ -156,7 +156,7 @@ CREATE TABLE sim_run (
   started_at  TEXT,
   finished_at TEXT,
   remark      TEXT,
-  created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   CONSTRAINT uk_run_code  UNIQUE (run_code),
   CONSTRAINT fk_run_ver   FOREIGN KEY (year, ver) REFERENCES sys_version (year, ver),
   CONSTRAINT fk_run_rerun FOREIGN KEY (rerun_of)  REFERENCES sim_run (run_id),
@@ -177,7 +177,7 @@ CREATE TABLE admission (
   seq_no      INTEGER NOT NULL,
   total_score INTEGER NOT NULL,
   tie_no      INTEGER NOT NULL,
-  admitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  admitted_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   -- 主键就是 C1「一人一次」的数据库级落地
   PRIMARY KEY (run_id, student_id),
   CONSTRAINT uk_adm_seq UNIQUE (run_id, plan_id, seq_no),
@@ -205,7 +205,7 @@ CREATE TABLE bid_log (
   quota_before INTEGER NOT NULL,
   quota_after  INTEGER NOT NULL,
   seq_no      INTEGER,
-  created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   CONSTRAINT fk_log_run  FOREIGN KEY (run_id)     REFERENCES sim_run (run_id),
   CONSTRAINT fk_log_plan FOREIGN KEY (plan_id)    REFERENCES plan (plan_id),
   CONSTRAINT fk_log_stu  FOREIGN KEY (student_id) REFERENCES student (student_id),
@@ -224,7 +224,7 @@ CREATE TABLE transfer_log (
   from_remain  INTEGER NOT NULL,
   amount       INTEGER NOT NULL,
   seq_no       INTEGER NOT NULL,
-  created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   -- 幂等键：同一来源对同一目标只能转一次
   PRIMARY KEY (run_id, from_plan_id, to_plan_id),
   CONSTRAINT fk_tr_run    FOREIGN KEY (run_id)       REFERENCES sim_run (run_id),
@@ -279,20 +279,28 @@ WITH q AS (
   LEFT JOIN (SELECT plan_id, COUNT(*) AS cnt FROM admission GROUP BY plan_id) a
          ON a.plan_id = p.plan_id
 ), r AS (
-  SELECT ad.plan_id, ad.student_id, ad.total_score, ad.seq_no,
-         ROW_NUMBER() OVER (PARTITION BY ad.plan_id ORDER BY ad.seq_no DESC) AS rn
+  -- 末位考生：同一（学校，批次）内最后写入的一条录取，考生与分数取自同一行。
+  -- 旧写法把 last_student 与 last_score 分别取 MAX，两者可能来自不同考生（H2 二批就中招）。
+  SELECT p.school_id, p.batch, ad.student_id, ad.total_score,
+         ROW_NUMBER() OVER (PARTITION BY p.school_id, p.batch
+                            ORDER BY ad.plan_id DESC, ad.seq_no DESC) AS rn
   FROM admission ad
+  JOIN plan p ON p.plan_id = ad.plan_id
+), g AS (
+  SELECT p.school_id, p.batch, MIN(ad.total_score) AS min_score
+  FROM admission ad
+  JOIN plan p ON p.plan_id = ad.plan_id
+  GROUP BY p.school_id, p.batch
 )
 SELECT q.year, q.ver, q.school_id, q.batch,
        COUNT(*)          AS plan_cnt,
        SUM(q.eff_quota)  AS eff_quota,
        SUM(q.admitted)   AS admitted,
        SUM(q.remain)     AS remain,
-       MIN(r2.min_score) AS min_score,
+       MIN(g.min_score)  AS min_score,
        MAX(CASE WHEN r.rn = 1 THEN r.student_id END)  AS last_student,
        MAX(CASE WHEN r.rn = 1 THEN r.total_score END) AS last_score
 FROM q
-LEFT JOIN (SELECT plan_id, MIN(total_score) AS min_score FROM admission GROUP BY plan_id) r2
-       ON r2.plan_id = q.plan_id
-LEFT JOIN r ON r.plan_id = q.plan_id AND r.rn = 1
+LEFT JOIN g ON g.school_id = q.school_id AND g.batch = q.batch
+LEFT JOIN r ON r.school_id = q.school_id AND r.batch = q.batch AND r.rn = 1
 GROUP BY q.year, q.ver, q.school_id, q.batch;

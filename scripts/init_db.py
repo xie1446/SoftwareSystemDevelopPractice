@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""建库脚本：由 sql/schema.sql 生成 data/zk_sim.db（SQLite）。
+r"""建库脚本：由 sql/schema.sql 生成 data/zk_sim.db（SQLite）。
 
 用法（在工程根目录，也就是 D:\git\zk-sim）：
     python scripts/init_db.py          # 重建库（已有同名文件会被删除）
@@ -12,6 +12,11 @@ import argparse
 import pathlib
 import sqlite3
 import sys
+
+try:                       # GBK 控制台下特殊字符不应让程序崩掉
+    sys.stdout.reconfigure(errors="replace")
+except Exception:          # 已重定向或老版本解释器时忽略
+    pass
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DB_PATH = ROOT / "data" / "zk_sim.db"

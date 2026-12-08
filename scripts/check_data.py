@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""导入校验（对应说明书 3.9 的 V-01—V-08）。
+r"""导入校验（对应说明书 3.9 的 V-01—V-08）。
 
 阻塞级：返回行数必须为 0，否则数据有问题，不许往下跑推演。
 警告级：返回行不一定错（比如某校没人报），只打印不中止。
@@ -10,6 +10,11 @@
 import pathlib
 import sqlite3
 import sys
+
+try:                       # GBK 控制台下特殊字符不应让程序崩掉
+    sys.stdout.reconfigure(errors="replace")
+except Exception:          # 已重定向或老版本解释器时忽略
+    pass
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DB_PATH = ROOT / "data" / "zk_sim.db"
