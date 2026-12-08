@@ -1,0 +1,122 @@
+# -*- coding: utf-8 -*-
+"""候选集查询：每一轮投档，一条 SQL 捞出该轮全部候选人（对应说明书 4.4）。
+
+一个轮次 = (批次, 梯度档, 志愿序号, 计划)。候选条件：
+  1. 志愿指向该计划对应的高中，批次与志愿序号对得上，且志愿有效
+  2. 二批还要满足「考生所属初中 = 子计划的初中」
+  3. 总分落在该梯度档区间内，且不低于计划控制线与最低控制线 L
+  4. 本次运行里还没被录取（C1 一人一次的前置过滤）
+排序键三段全序：总分降序 → 同分序号升序 → 考生编号升序（R-TF-01）。
+"""
+from __future__ import annotations
+
+import pathlib
+import sqlite3
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+DB_PATH = ROOT / "data" / "zk_sim.db"
+
+SQL_CANDIDATE = """
+SELECT s.student_id, s.total_score, s.tie_no
+  FROM volunteer v
+  JOIN student  s ON s.student_id = v.student_id
+ WHERE v.batch = :batch
+   AND v.vol_no = :vol_no
+   AND v.valid_flag = 1
+   AND v.school_id = :school_id
+   AND s.total_score >= :lo
+   AND (:hi IS NULL OR s.total_score <= :hi)
+   AND s.total_score >= :ctrl_line
+   AND s.total_score >= :base_l
+   AND (:junior_id IS NULL OR s.junior_id = :junior_id)
+   AND NOT EXISTS (SELECT 1 FROM admission a
+                    WHERE a.run_id = :run_id AND a.student_id = s.student_id)
+ ORDER BY s.total_score DESC, s.tie_no ASC, s.student_id ASC
+"""
+
+
+def grad_bounds(grad_no: int, base_l: int, base_g1: int, step: int) -> tuple[int, int | None]:
+    """第 grad_no 档的分数区间 [lo, hi]，hi 为 None 表示不设上限。
+
+    grad 1: [G1, +∞)
+    grad g: [G1−(g−1)Δ, G1−(g−2)Δ−1]，下限不低于 L
+    """
+    if grad_no < 1:
+        raise ValueError(f"梯度档从 1 起，收到 {grad_no}")
+    if grad_no == 1:
+        return base_g1, None
+    lo = max(base_g1 - (grad_no - 1) * step, base_l)
+    hi = base_g1 - (grad_no - 2) * step - 1
+    return lo, hi
+
+
+def fetch_candidates(
+    con: sqlite3.Connection,
+    *,
+    run_id: int,
+    batch: int,
+    grad_no: int,
+    vol_no: int,
+    school_id: str,
+    ctrl_line: int,
+    base_l: int,
+    base_g1: int,
+    step: int,
+    junior_id: str | None = None,
+) -> list[dict]:
+    """取某一轮的全部候选人，已按排序键排好序。"""
+    lo, hi = grad_bounds(grad_no, base_l, base_g1, step)
+    rows = con.execute(
+        SQL_CANDIDATE,
+        dict(run_id=run_id, batch=batch, vol_no=vol_no, school_id=school_id,
+             lo=lo, hi=hi, ctrl_line=ctrl_line, base_l=base_l, junior_id=junior_id),
+    ).fetchall()
+    return [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
+
+
+def main() -> int:
+    # ---- 1. 梯度切分自测 ----
+    expect = {1: (720, None), 2: (680, 719), 3: (640, 679), 4: (600, 639)}
+    for g, (lo, hi) in expect.items():
+        got = grad_bounds(g, 600, 720, 40)
+        assert got == (lo, hi), f"第 {g} 档区间错：{got} != {(lo, hi)}"
+    print("[ok  ] 梯度切分自测通过：≥720 / 680—719 / 640—679 / 600—639")
+
+    if not DB_PATH.exists():
+        print(f"[skip] 没找到 {DB_PATH}")
+        return 0
+
+    con = sqlite3.connect(DB_PATH)
+    con.execute("PRAGMA foreign_keys = ON")
+    try:
+        # ---- 2. 拿几个真实轮次演示 ----
+        cases = [
+            ("三批 H1 第4梯度 志愿1", dict(batch=3, grad_no=4, vol_no=1,
+                                       school_id="H1", ctrl_line=600, junior_id=None)),
+            ("三批 H2 第2梯度 志愿1", dict(batch=3, grad_no=2, vol_no=1,
+                                       school_id="H2", ctrl_line=600, junior_id=None)),
+            ("二批 H1-C2 第1梯度 志愿1", dict(batch=2, grad_no=1, vol_no=1,
+                                          school_id="H1", ctrl_line=620, junior_id="C2")),
+            ("二批 H3-C1 第3梯度 志愿1", dict(batch=2, grad_no=3, vol_no=1,
+                                          school_id="H3", ctrl_line=620, junior_id="C1")),
+        ]
+        for title, kw in cases:
+            got = fetch_candidates(con, run_id=0, base_l=600, base_g1=720, step=40, **kw)
+            names = " ".join(f"{c['student_id']}({c['total_score']})" for c in got) or "无"
+            print(f"[ok  ] {title}: {len(got)} 人 -> {names}")
+
+        # ---- 3. 验证排序键 ----
+        got = fetch_candidates(con, run_id=0, batch=2, grad_no=2, vol_no=1,
+                              school_id="H1", ctrl_line=620, base_l=600,
+                              base_g1=720, step=40, junior_id="C1")
+        keys = [(c["total_score"], c["tie_no"]) for c in got]
+        assert keys == sorted(keys, key=lambda x: (-x[0], x[1])), "排序键不是三段全序"
+        print("[ok  ] 排序键验证通过：总分降序 → 同分序号升序")
+    finally:
+        con.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
