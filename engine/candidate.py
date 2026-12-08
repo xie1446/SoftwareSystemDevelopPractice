@@ -36,6 +36,18 @@ SELECT s.student_id, s.total_score, s.tie_no
 """
 
 
+def grad_of(score: int, base_l: int, base_g1: int, step: int) -> int | None:
+    """分数落在第几梯度档：>= G1 为 1 档，此后每 step 分一档；低于 L 返回 None。
+
+    这是 R-GR-02 的唯一实现，投档（batch）与断言（check）都从这里取，避免两处公式漂移。
+    """
+    if score < base_l:
+        return None
+    if score >= base_g1:
+        return 1
+    return (base_g1 - score + step - 1) // step + 1
+
+
 def grad_bounds(grad_no: int, base_l: int, base_g1: int, step: int) -> tuple[int, int | None]:
     """第 grad_no 档的分数区间 [lo, hi]，hi 为 None 表示不设上限。
 
