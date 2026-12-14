@@ -4,5 +4,12 @@ __pycache__/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/backup/
+data/imports/
+data/experiments/
+data/*.log
+data/*.err
+data/*.csv
+data/*.pid
 .pytest_cache/
 .env

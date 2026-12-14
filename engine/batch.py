@@ -79,24 +79,32 @@ def _log(con, run_id, batch, grad_no, vol_no, plan_id, student_id,
 
 
 def new_run(con, *, year, ver, run_code, oper="阶段二推演", mode=1, rerun_of=None,
-            param_json=None):
-    """按 4.1 建一条 status=0 的运行（不执行）。参数快照默认取自 sys_version 当前值。"""
+            param_json=None, scope=0):
+    """按 4.1 建一条 status=0 的运行（不执行）。参数快照默认取自 sys_version 当前值。
+
+    scope：0 完整运行；1—4 只跑指定批次（对应 4.1 伪代码的“运行范围”）。
+    默认 0，与阶段二行为一致；单批范围仅影响本次执行哪些批，不改规则。
+    """
+    if scope not in (0, 1, 2, 3, 4):
+        raise ValueError(f"运行范围只能是 0—4，收到 {scope}")
     params = param_json or json.dumps(load_params(con, year, ver), ensure_ascii=False)
     cur = con.execute(
         "INSERT INTO sim_run (run_code, year, ver, scope_batch, param_json, mode, rerun_of,"
-        " status, oper) VALUES (?,?,?,0,?,?,?,0,?)",
-        (run_code, year, ver, params, mode, rerun_of, oper))
+        " status, oper) VALUES (?,?,?,?,?,?,?,0,?)",
+        (run_code, year, ver, scope, params, mode, rerun_of, oper))
     return cur.lastrowid
 
 
 def execute(con, run_id):
-    """按 4.1 执行一条已建好的运行：断言 status=0 → 预检 → 四批 → 结转 → 守恒 → 汇总。"""
-    row = con.execute("SELECT status, year, ver FROM sim_run WHERE run_id=?", (run_id,)).fetchone()
+    """按 4.1 执行一条已建好的运行：断言 status=0 → 预检 → 按范围跑批 → 结转 → 守恒 → 汇总。"""
+    row = con.execute(
+        "SELECT status, year, ver, IFNULL(scope_batch, 0) FROM sim_run WHERE run_id=?",
+        (run_id,)).fetchone()
     if row is None:
         raise LookupError(f"找不到运行 {run_id}")
     if row[0] != 0:
         raise RuntimeError("该运行已执行，不得重复执行")
-    year, ver = row[1], row[2]
+    year, ver, scope = row[1], row[2], row[3]
 
     con.execute("UPDATE sim_run SET status=1, started_at=datetime('now','localtime')"
                 " WHERE run_id=?", (run_id,))
@@ -125,26 +133,28 @@ def execute(con, run_id):
     admitted = 0
 
     # ---------------- 第一批：自主招生，按校内考核排名取人 ----------------
-    for pl in by_batch[1]:
-        rows = con.execute(ZZ_SQL, dict(school_id=pl["school_id"],
-                                        floor_line=max(CTRL[1], L))).fetchall()
-        cands = [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
-        if not cands:
-            continue
-        rounds += 1
-        before = book.remain(pl["plan_id"])
-        for c in cands:
-            g = grad_of(c["total_score"], L, G1, STEP)
-            if not book.take(pl["plan_id"]):
-                _log(con, run_id, 1, g, 1, pl["plan_id"], c["student_id"],
-                     "REJECT", "N-08", book.remain(pl["plan_id"]), book.remain(pl["plan_id"]))
+    # scope=1 只跑本批；scope=0 完整运行同样先跑本批（4.1 顺序不变）
+    if scope in (0, 1):
+        for pl in by_batch[1]:
+            rows = con.execute(ZZ_SQL, dict(school_id=pl["school_id"],
+                                            floor_line=max(CTRL[1], L))).fetchall()
+            cands = [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
+            if not cands:
                 continue
-            seq_map[pl["plan_id"]] = seq_map.get(pl["plan_id"], 0) + 1
-            n = seq_map[pl["plan_id"]]
-            _admit(con, run_id, pl, c, 1, g, 1, n)
-            _log(con, run_id, 1, g, 1, pl["plan_id"], c["student_id"],
-                 "ADMIT", None, before, book.remain(pl["plan_id"]), n)
-            admitted += 1
+            rounds += 1
+            before = book.remain(pl["plan_id"])
+            for c in cands:
+                g = grad_of(c["total_score"], L, G1, STEP)
+                if not book.take(pl["plan_id"]):
+                    _log(con, run_id, 1, g, 1, pl["plan_id"], c["student_id"],
+                         "REJECT", "N-08", book.remain(pl["plan_id"]), book.remain(pl["plan_id"]))
+                    continue
+                seq_map[pl["plan_id"]] = seq_map.get(pl["plan_id"], 0) + 1
+                n = seq_map[pl["plan_id"]]
+                _admit(con, run_id, pl, c, 1, g, 1, n)
+                _log(con, run_id, 1, g, 1, pl["plan_id"], c["student_id"],
+                     "ADMIT", None, before, book.remain(pl["plan_id"]), n)
+                admitted += 1
 
     # ---------------- 第二、三、四批：梯度 -> 志愿 -> 计划 ----------------
     def run_batches(batches):
@@ -181,9 +191,18 @@ def execute(con, run_id):
                                  "ADMIT", None, before, book.remain(pl["plan_id"]), n)
                             admitted += 1
 
-    run_batches([2])
-    transfers = run_transfer(con, run_id, book, plans)   # 批二结束、批三开始前，只转一次
-    run_batches([3, 4])
+    # 4.1 的范围分支：0 完整；1 一批；2 二批+结转；3 结转+三批；4 四批
+    if scope in (0, 2):
+        run_batches([2])
+    transfers = []
+    if scope in (0, 2, 3):
+        transfers = run_transfer(con, run_id, book, plans)   # 批二结束、批三开始前，只转一次
+    if scope == 0:
+        run_batches([3, 4])
+    elif scope == 3:
+        run_batches([3])
+    elif scope == 4:
+        run_batches([4])
 
     # 4.1 收尾：守恒不成立就回滚本次运行的录取/日志/流水，并把运行标成失败
     results = check_mod.verify(con, run_id)
@@ -210,9 +229,10 @@ def execute(con, run_id):
                         for r in results])
 
 
-def run_engine(con, *, year, ver, run_code, oper="阶段二推演"):
-    """建运行 + 执行，一次到位（4.1 的主入口）。"""
-    return execute(con, new_run(con, year=year, ver=ver, run_code=run_code, oper=oper))
+def run_engine(con, *, year, ver, run_code, oper="阶段二推演", scope=0):
+    """建运行 + 执行，一次到位（4.1 的主入口）。scope=0 为完整运行。"""
+    return execute(con, new_run(con, year=year, ver=ver, run_code=run_code,
+                                oper=oper, scope=scope))
 
 
 def rerun(con, orig_run_id, run_code=None):
@@ -221,8 +241,9 @@ def rerun(con, orig_run_id, run_code=None):
     阶段二的口径是“库里只保留一次运行的明细”（三个视图是全表聚合），所以重跑前
     清掉三张明细表；sim_run 里原运行记录保留，便于对比模式/来源。
     """
-    orig = con.execute("SELECT year, ver, param_json, status FROM sim_run WHERE run_id=?",
-                       (orig_run_id,)).fetchone()
+    orig = con.execute(
+        "SELECT year, ver, param_json, status, IFNULL(scope_batch, 0)"
+        "  FROM sim_run WHERE run_id=?", (orig_run_id,)).fetchone()
     if orig is None:
         raise LookupError(f"找不到运行 {orig_run_id}")
     if orig[3] != 2:
@@ -237,7 +258,7 @@ def rerun(con, orig_run_id, run_code=None):
     code = run_code or f"{orig[0]}-V{orig[1]}-R{orig_run_id:02d}-RE"
     run_id = new_run(con, year=orig[0], ver=orig[1], run_code=code,
                      oper=f"重跑自 R{orig_run_id:02d}", mode=2, rerun_of=orig_run_id,
-                     param_json=orig[2])
+                     param_json=orig[2], scope=orig[4])
     res = execute(con, run_id)
     res["orig_run_id"] = orig_run_id
     return res

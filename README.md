@@ -3,7 +3,7 @@
 《软件系统开发实践》课程设计。用四个批次、一条「梯度 → 志愿序号 → 分数」优先链和一次名额结转，
 模拟广州市公办普通高中的录取过程，并把任务书要求的五条系统约束 C1—C5 写成每次运行后自动执行的断言。
 
-**当前进度：阶段二（建模与预测试）完成**，阶段三（系统实现）未开始。
+**当前进度：阶段三（实现与集成）完成**。后端 37 个 `/api` 接口、Vue 3 前端 8 个页面、Docker Compose 编排、15 万规模压测与高分滑档案例均已落地；见 `docs/04_系统实现与集成说明书.md` 与 `docs/验收记录.md`。
 
 - 规则来源：阶段一《需求与计划阶段说明书》第 3 章 72 条规则（编号 PL / GR / ZZ / TD / TF / JZ / TJ / YX / JY）
 - 技术基线：Python 3.12 + SQLite 3.40+（见阶段一表27）。Python 只负责轮次调度与判分，
@@ -29,6 +29,53 @@ python -m venv .venv
 & ".venv\Scripts\python.exe" scripts\compare_expect.py    # 与 manual_expect_v1.json 逐格对比，应零差异
 & ".venv\Scripts\python.exe" scripts\rerun_check.py      # 同快照重跑，四类结果应逐条一致
 & ".venv\Scripts\python.exe" -m pytest -q               # 27 条测试应全绿
+```
+
+## 一键启动
+
+双击项目根目录的 **`启动系统.exe`**：
+
+- 自动检查 `.venv`、`backend/app/main.py`、`frontend/dist/index.html`；
+- 首次运行自动执行 `init_db.py` + `seed.py`（库已存在则跳过，不覆盖数据）；
+- 启动后端 8000，由后端同源托管 `frontend/dist`，不需要 npm 在 PATH 里；
+- 自动打开 `http://127.0.0.1:8000/`；
+- 关闭后端命令行窗口即可停止服务。
+
+如果修改了前端源码，先在 `frontend` 里执行 `npm run build` 刷新 `dist`；日常改代码仍可用 Vite 开发模式。
+
+如果 exe 被安全软件拦截，可直接用下面的命令手动启动。
+
+## 阶段三：启动后端与前端
+
+```powershell
+# 后端（仓库根目录）
+& ".venv\Scripts\python.exe" -m pip install -r backend\requirements.txt
+& ".venv\Scripts\python.exe" -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+# 打开 http://127.0.0.1:8000/api/docs
+
+# 前端（另开终端）
+cd frontend
+npm install
+npm run dev      # http://localhost:5173，/api 代理到 8000
+npm run build    # 产物 dist/，应零错误零告警
+
+# 容器（需 Docker）
+cd deploy
+docker compose up --build   # 前端 http://localhost:8080
+```
+
+后端测试：
+
+```powershell
+& ".venv\Scripts\python.exe" -m pytest -q backend\tests   # 28 passed
+```
+
+大数据与滑档案例：
+
+```powershell
+& ".venv\Scripts\python.exe" scripts\gen_bigdata.py --students 150000 --force
+& ".venv\Scripts\python.exe" scripts\stress_test.py       # 约 3 分钟，报告 docs/压测报告.md
+& ".venv\Scripts\python.exe" scripts\build_cases.py       # 24 项人工预期对照
 ```
 
 ## 验证是否跑通
@@ -89,10 +136,15 @@ python -m venv .venv
 
 ```
 sql/schema.sql          建表脚本，唯一的表结构来源
-scripts/                一次性工具：建库、灌数、导入校验、人工预期比对、重跑比对、一键质检
+启动系统.exe            一键启动后端 + 前端并打开浏览器
+tools/                  启动器源码与编译脚本（不参与运行时）
+backend/                FastAPI 应用（routers → services → repositories / engine_adapter）
+frontend/               Vue 3 + Vite + TypeScript + Element Plus + ECharts
+deploy/                 Dockerfile.backend / Dockerfile.frontend / nginx.conf / docker-compose.yml
+scripts/                一次性工具：建库、灌数、导入校验、人工预期比对、重跑比对、一键质检、大数据、压测、滑档案例
 engine/                 业务核心（额度、候选、投档、结转、断言、预检、原因码）
 tests/                  pytest 用例；人工预期在 tests/expect/（v1 主数据集 + s01/s02/s04/s07 四份专项）
-docs/                   阶段文档（01 阶段一、02 阶段二、03 交接说明）
+docs/                   阶段文档（01 需求、02 建模、03 交接、04 实现与集成、验收记录、互审表、压测与滑档报告）
 data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡）
 ```
 
@@ -117,12 +169,9 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 - 不提交：`.venv/`、`data/*.db`、`__pycache__/`（`.gitignore` 已覆盖）
 - 数据不一致时先跑 `scripts/check_data.py`，别手改库
 
-## 已知遗留（阶段三要接的）
+## 已知遗留
 
-1. 接口层未做：计划 `POST /runs`、`GET /runs/{id}/result`，目前只能命令行跑引擎
-2. 前端未做：Vue 3 + Element Plus + ECharts 的填报与结果页
-3. 大数据压测未做：15 万考生 / 约 150 所高中一次完整投档耗时未知（基线要求 W4 压测，超 10 分钟切 PostgreSQL 16）
-4. 专项小例：S01、S02、S04、S07 已完成（`tests/expect/` 四份预期 + `tests/test_scenarios.py`）；
-   S03（同一子计划内同分比拼）、S11（脏数据导入）仍未做
-5. 视图是全表聚合口径：库里同时存两次运行的明细会串号，`engine/precheck.py` 的 P-08 会直接拦住
-   （要求先清空运行明细），做多运行对比功能前必须把视图改成按 run_id 过滤
+1. 多运行并存受三视图全表聚合限制：新运行会清空旧明细，旧运行结果不可回看；详见 `docs/04` 第 5、11 章。
+2. S03（同一子计划内同分比拼）、S11（脏数据导入）仍未做；S01、S02、S04、S07 已完成。
+3. `bid_log` 只记录决策点，轨迹接口对缺失日志的志愿标 `evidence=derived`、余额给 `null`，不伪造。
+4. 本机未安装 Docker，`docker compose up` 未实测；容器文件已交付，需在有 Docker 的机器上补跑。

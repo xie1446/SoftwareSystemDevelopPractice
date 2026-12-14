@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""统计服务：总览、计划明细、分数分布、原因分布、倒挂。"""
+from __future__ import annotations
+
+import sqlite3
+from collections import Counter
+
+from .. import engine_adapter as engine
+from ..repositories import runs as run_repo
+from ..repositories import stats as repo
+
+REASON_TITLE = {
+    "N-01": "低于控制线", "N-02": "未达计划控制线", "N-03": "未获自主招生资格",
+    "N-04": "未填报该批次志愿", "N-05": "本校无名额", "N-06": "志愿无效",
+    "N-07": "计划在更早轮次已满", "N-08": "同轮次排序靠后",
+    "N-09": "前批已录取", "N-10": "全部批次结束仍未录取",
+}
+
+
+def _ensure(con, run_id: int) -> dict:
+    run = run_repo.get_run(con, run_id)
+    run_repo.require_finished(con, run)
+    return run
+
+
+def reason_distribution(con, run_id: int) -> list[dict]:
+    rows = repo.reason_counts(con, run_id)
+    counter = Counter()
+    samples = {}
+    for r in rows:
+        code = engine.judge(con, run_id, r["student_id"])
+        counter[code] += 1
+        samples.setdefault(code, []).append(
+            {"student_id": r["student_id"], "total_score": r["total_score"]})
+    total = sum(counter.values()) or 1
+    return [{"code": c, "title": REASON_TITLE.get(c, c), "count": n,
+             "share": round(n / total, 4), "samples": samples[c][:10]}
+            for c, n in counter.most_common()]
+
+
+def overview(con, run_id: int) -> dict:
+    _ensure(con, run_id)
+    data = repo.overview(con, run_id)
+    data["reasons"] = reason_distribution(con, run_id)
+    return data
+
+
+def plans(con, run_id: int) -> list[dict]:
+    _ensure(con, run_id)
+    return repo.plan_stats(con, run_id)
+
+
+def score_distribution(con, run_id: int, bucket: int = 10) -> list[dict]:
+    _ensure(con, run_id)
+    if bucket not in (5, 10, 20):
+        bucket = 10
+    return repo.score_buckets(con, run_id, bucket)
+
+
+def inversion(con, run_id: int) -> dict:
+    _ensure(con, run_id)
+    rows = repo.inversion(con, run_id)
+    return {"items": rows, "count": len(rows),
+            "note": "同一高中：二批子计划最低分 > 三批统招最低分即记倒挂；无三批录取的学校不参与比较"}

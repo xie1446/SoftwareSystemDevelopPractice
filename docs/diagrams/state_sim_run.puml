@@ -1,0 +1,22 @@
+@startuml state_sim_run
+title 状态图：sim_run.status（0 待运行 / 1 运行中 / 2 完成 / 3 失败）
+
+[*] --> 待运行 : POST /api/runs 建运行（new_run）
+待运行 --> 运行中 : execute() 开始\nUPDATE status=1, started_at
+运行中 --> 完成 : 预检全过 + C1—C5 全 PASS\nstatus=2, finished_at
+运行中 --> 失败 : 任一阻塞预检命中\n或任一断言 FAIL\nstatus=3, remark 记录编号
+运行中 --> 失败 : 未捕获异常 → 事务回滚\n（run 行随回滚消失，不落 status）
+完成 --> 完成 : POST /runs/{id}/rerun\n新 run_id、mode=2、rerun_of 指向原运行\n旧明细清空，重新执行
+失败 --> [*] : POST /api/runs/reset\n先备份再清空
+完成 --> [*] : POST /api/runs/reset\n先备份再清空
+
+note right of 失败
+  P-01—P-12 中 8 个阻塞项任一命中即失败；
+  失败运行保留 sim_run 行与 remark，便于定位。
+end note
+
+note bottom of 完成
+  阶段二口径：三个视图是全表聚合，库里只保留最近一次运行明细。
+  重跑/新运行会清空旧明细，旧 run 行不再提供结果查询（E-EXPIRED）。
+end note
+@enduml

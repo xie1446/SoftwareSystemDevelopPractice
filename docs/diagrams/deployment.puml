@@ -1,0 +1,36 @@
+@startuml deployment
+title 部署图：docker compose 两容器 + 宿主机数据卷
+
+node "宿主机（Windows / macOS / Linux）" {
+  node "Docker Engine" {
+    node "frontend 容器\nnginx:1.27-alpine" {
+      [静态资源 /usr/share/nginx/html]
+      [反向代理 /api/ → backend:8000]
+    }
+    node "backend 容器\npython:3.12-slim" {
+      [uvicorn app.main:app :8000]
+      [entrypoint.sh\ninit_db.py → seed.py → uvicorn]
+    }
+    database "绑定挂载\n../data:/app/data" as DATA {
+      [zk_sim.db]
+      [backup/ imports/ experiments/]
+    }
+  }
+  port "8080:80" as P1
+  port "8000:8000" as P2
+}
+
+cloud "浏览器" as B
+
+B --> P1 : http://localhost:8080
+B --> P2 : 直连 API（调试）
+P1 --> [反向代理 /api/ → backend:8000]
+[反向代理 /api/ → backend:8000] --> [uvicorn app.main:app :8000]
+[uvicorn app.main:app :8000] --> DATA
+[entrypoint.sh\ninit_db.py → seed.py → uvicorn] --> DATA : 首次启动建表/灌样例
+
+note right of [entrypoint.sh\ninit_db.py → seed.py → uvicorn]
+  初始化顺序固定：建表 → 灌 16 人样例 → 启动服务
+  运行库已存在则跳过初始化，避免重启覆盖数据
+end note
+@enduml

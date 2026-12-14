@@ -1,0 +1,68 @@
+@startuml sequence_run
+title 时序图：POST /api/runs 完整投档
+
+actor 操作员
+participant "Console.vue" as UI
+participant "runs router" as R
+participant "run_service" as S
+participant "run_guard" as L
+participant "SQLite" as DB
+participant "engine_adapter" as A
+participant "engine.batch" as E
+
+操作员 -> UI : 点击「执行完整投档」并二次确认
+UI -> R : POST /api/runs {year,ver,run_code,scope:0}
+R -> S : start(year, ver, run_code, scope)
+S -> L : acquire(timeout=0.2s)
+
+alt 进程内已有运行
+  L --> S : 获取失败
+  S --> R : E-RUN-BUSY 409
+  R --> UI : {code,message,detail}
+else 获得互斥锁
+  S -> DB : BEGIN IMMEDIATE
+  S -> DB : SELECT status=1 的同版本运行
+  alt 存在 in-flight 运行
+    S --> R : E-RUN-BUSY 409
+    S -> DB : ROLLBACK
+  else 无并行运行
+    S -> DB : UPDATE sim_run SET rerun_of=NULL
+    S -> DB : DELETE transfer_log → bid_log → admission → sim_run
+    S -> A : run_engine(con, year, ver, run_code, oper, scope)
+    A -> E : new_run + execute
+    E -> DB : 12 项预检 P-01—P-12
+    alt 任一阻塞项命中
+      E -> DB : sim_run.status=3 + remark
+      E --> A : ok=false, precheck
+      A --> S : ok=false
+      S -> DB : COMMIT（保留失败记录）
+      S --> R : E-RUN-PRECHECK 409 + detail.blocking
+      R --> UI : 409 阻塞项清单
+    else 预检通过
+      E -> DB : 一批 ZZ → 二批 MB → 结转 → 三批 → 四批
+      E -> DB : 写 admission / bid_log / transfer_log
+      E -> DB : C1—C5 断言
+      alt 断言失败
+        E -> DB : 删除本次明细 + status=3
+        E --> A : ok=false, checks
+        A --> S : ok=false
+      else 断言通过
+        E -> DB : status=2 + finished_at
+        E --> A : ok=true, rounds, admitted, totals, checks
+        A --> S : result
+      end
+      S -> DB : COMMIT
+      S -> L : release
+      S --> R : result
+      R --> UI : 201 {run_id,rounds,admitted,totals,checks,precheck}
+    end
+  end
+end
+
+UI -> UI : 停止 2 s 轮询，跳转 /runs/:id
+
+note over S,DB
+  service 不 commit；本流程只有 start() 在用例结束时 commit 一次。
+  失败时 ROLLBACK，旧运行明细不被破坏。
+end note
+@enduml

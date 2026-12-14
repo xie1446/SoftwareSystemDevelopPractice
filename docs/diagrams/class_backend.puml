@@ -1,0 +1,106 @@
+@startuml class_backend
+title 类图：后端分层（router → service → repository / engine_adapter）
+
+package "api/routers" {
+  class RunsRouter {
+    +POST /runs
+    +GET /runs
+    +GET /runs/{id}
+    +GET /runs/{id}/progress
+    +POST /runs/{id}/rerun
+    +POST /runs/reset
+  }
+  class ResultsRouter {
+    +GET /runs/{id}/result
+    +GET /students/{id}/track
+    +GET /plans/{id}/admissions
+  }
+  class StatsRouter
+  class ExportsRouter
+}
+
+package "services" {
+  class RunService {
+    +start(year,ver,run_code,scope)
+    +precheck(year,ver)
+    +rerun(run_id)
+    +reset()
+    +result(run_id)
+  }
+  class QueryService {
+    +student_track(run_id,student_id)
+    +plan_admissions(run_id,plan_id)
+  }
+  class StatsService
+  class ImportService
+  class ExperimentService
+  class ExportsService
+}
+
+package "repositories" {
+  class CatalogRepo
+  class RunsRepo {
+    +clear_run_tables()
+    +totals()
+    +summary()
+    +details()
+    +unadmitted()
+    +progress()
+  }
+  class StatsRepo
+}
+
+package "adapter" {
+  class EngineAdapter {
+    +run_engine()
+    +new_run()
+    +execute()
+    +rerun()
+    +precheck()
+    +verify()
+    +judge()
+    +grad_of()
+    +compare_runs()
+  }
+}
+
+package "core" {
+  class AppError {
+    +code
+    +message
+    +detail
+    +status
+  }
+  class DB {
+    +connect()
+    +tx()
+  }
+  class RunGuard {
+    +acquire()
+    +release()
+  }
+}
+
+RunsRouter --> RunService
+ResultsRouter --> QueryService
+ResultsRouter --> RunService
+StatsRouter --> StatsService
+ExportsRouter --> ExportsService
+RunService --> RunsRepo
+RunService --> EngineAdapter
+RunService --> RunGuard
+QueryService --> RunsRepo
+QueryService --> CatalogRepo
+StatsService --> StatsRepo
+StatsService --> EngineAdapter
+ImportService --> DB
+ExperimentService --> EngineAdapter
+RunsRepo --> DB
+CatalogRepo --> DB
+StatsRepo --> DB
+
+note bottom of RunService
+  service 允许：编排用例、开一次事务、commit/rollback、抛 AppError。
+  service 禁止：拼 SQL、复制梯度/排序/结转/原因码。
+end note
+@enduml

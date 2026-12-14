@@ -1,0 +1,56 @@
+@startuml component
+title 组件图：接入层 → 应用服务层 → 领域适配层 → 引擎层 → 数据层
+
+skinparam componentStyle rectangle
+skinparam packageStyle rectangle
+
+actor 用户
+
+package "接入层 frontend/ (Vue 3 SPA)" {
+  [页面 8 个\nConsole / RunDetail / Track / PlanDetail / Data / Stats / Experiment / System]
+  [api/http.ts 统一错误体解析]
+}
+
+package "应用服务层 backend/app" {
+  [api/routers 10 个\n只做参数校验与状态码映射]
+  [services 7 个\n用例编排 + 事务边界]
+  [repositories 4 个\n唯一写 SQL 的层]
+  [core\nconfig/db/errors/lock/logging]
+  [schemas\nPydantic v2 入参]
+}
+
+package "领域适配层" {
+  [engine_adapter.py\n唯一 import engine 的文件]
+}
+
+package "引擎层 engine/ (冻结)" {
+  [batch.run_engine]
+  [precheck 12 项]
+  [candidate 候选集]
+  [transfer 结转]
+  [check C1—C5]
+  [reason N-01—N-10]
+}
+
+database "SQLite\ndata/zk_sim.db\n10 表 3 视图" as DB
+
+用户 --> [页面 8 个\nConsole / RunDetail / Track / PlanDetail / Data / Stats / Experiment / System] : 浏览器
+[页面 8 个\nConsole / RunDetail / Track / PlanDetail / Data / Stats / Experiment / System] --> [api/http.ts 统一错误体解析] : /api
+[api/http.ts 统一错误体解析] --> [api/routers 10 个\n只做参数校验与状态码映射] : HTTP JSON
+[api/routers 10 个\n只做参数校验与状态码映射] --> [services 7 个\n用例编排 + 事务边界]
+[services 7 个\n用例编排 + 事务边界] --> [repositories 4 个\n唯一写 SQL 的层]
+[services 7 个\n用例编排 + 事务边界] --> [engine_adapter.py\n唯一 import engine 的文件]
+[repositories 4 个\n唯一写 SQL 的层] --> DB : 参数化 SQL
+[engine_adapter.py\n唯一 import engine 的文件] --> [batch.run_engine]
+[batch.run_engine] --> [precheck 12 项]
+[batch.run_engine] --> [candidate 候选集]
+[batch.run_engine] --> [transfer 结转]
+[batch.run_engine] --> [check C1—C5]
+[batch.run_engine] --> [reason N-01—N-10]
+[batch.run_engine] --> DB : 同一连接、同一事务
+
+note bottom of [services 7 个\n用例编排 + 事务边界]
+  允许：编排、校验业务前置条件、开/提交事务、抛 AppError
+  禁止：拼 SQL、复制梯度/排序/结转/原因码规则
+end note
+@enduml
