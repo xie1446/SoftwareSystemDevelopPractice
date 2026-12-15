@@ -3,7 +3,7 @@
 《软件系统开发实践》课程设计。用四个批次、一条「梯度 → 志愿序号 → 分数」优先链和一次名额结转，
 模拟广州市公办普通高中的录取过程，并把任务书要求的五条系统约束 C1—C5 写成每次运行后自动执行的断言。
 
-**当前进度：阶段三（实现与集成）完成**。后端 37 个 `/api` 接口、Vue 3 前端 8 个页面、Docker Compose 编排、15 万规模压测与高分滑档案例均已落地；见 `docs/04_系统实现与集成说明书.md` 与 `docs/验收记录.md`。
+**当前进度：阶段三（实现与集成）已完成并验收**。后端 39 个 `/api` 接口、Vue 3 前端 9 个页面（支持按批连续投档、历史快照回看、双口径名额统计与内置 S05/S03 滑档对照实验）、74 条自动化测试（含 S03/S11 专项）、Docker Compose 编排与 15 万规模压测均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md` 与 `docs/验收记录.md`。
 
 - 规则来源：阶段一《需求与计划阶段说明书》第 3 章 72 条规则（编号 PL / GR / ZZ / TD / TF / JZ / TJ / YX / JY）
 - 技术基线：Python 3.12 + SQLite 3.40+（见阶段一表27）。Python 只负责轮次调度与判分，
@@ -64,18 +64,19 @@ cd deploy
 docker compose up --build   # 前端 http://localhost:8080
 ```
 
-后端测试：
+后端与全量测试：
 
 ```powershell
-& ".venv\Scripts\python.exe" -m pytest -q backend\tests   # 28 passed
+& ".venv\Scripts\python.exe" -m pytest -q tests backend\tests   # 74 passed
 ```
 
-大数据与滑档案例：
+大数据、脏数据导入与滑档对照实验：
 
 ```powershell
 & ".venv\Scripts\python.exe" scripts\gen_bigdata.py --students 150000 --force
 & ".venv\Scripts\python.exe" scripts\stress_test.py       # 约 3 分钟，报告 docs/压测报告.md
-& ".venv\Scripts\python.exe" scripts\build_cases.py       # 24 项人工预期对照
+& ".venv\Scripts\python.exe" scripts\build_cases.py       # 26 项对照（含 S05/S03 调整志愿实测）
+& ".venv\Scripts\python.exe" scripts\import_data.py --kind student --file tests\fixtures\s11\s11_bad_score.csv
 ```
 
 ## 验证是否跑通
@@ -171,7 +172,6 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 
 ## 已知遗留
 
-1. 多运行并存受三视图全表聚合限制：新运行会清空旧明细，旧运行结果不可回看；详见 `docs/04` 第 5、11 章。
-2. S03（同一子计划内同分比拼）、S11（脏数据导入）仍未做；S01、S02、S04、S07 已完成。
-3. `bid_log` 只记录决策点，轨迹接口对缺失日志的志愿标 `evidence=derived`、余额给 `null`，不伪造。
-4. 本机未安装 Docker，`docker compose up` 未实测；容器文件已交付，需在有 Docker 的机器上补跑。
+1. `bid_log` 只记录决策点，轨迹接口对缺失日志的志愿标 `evidence=derived`、余额给 `null`，不伪造。
+2. 本机未安装 Docker，`docker compose up` 未实测；容器文件已交付，需在有 Docker 的机器上补跑。
+3. 阶段二说明书封面与分工表中的成员姓名、学号待各组员人工补填。
