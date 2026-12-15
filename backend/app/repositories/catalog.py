@@ -82,11 +82,15 @@ def list_plans(con, *, year: int, ver: int, school_id=None, batch=None) -> list[
     sql = f"""
         SELECT q.plan_id, q.year, q.ver, q.school_id, s.school_name, q.batch, q.category,
                q.junior_id, j.school_name AS junior_name, p.parent_id, p.init_quota,
-               p.ctrl_line, p.status, q.transfer_in, q.eff_quota, q.admitted, q.remain, q.rate
+               p.ctrl_line, p.status, q.transfer_in, IFNULL(tout.amt, 0) AS transfer_out,
+               q.eff_quota, q.admitted, q.remain,
+               q.remain - IFNULL(tout.amt, 0) AS actual_remain, q.rate
           FROM v_plan_quota q
           JOIN plan p ON p.plan_id = q.plan_id
           JOIN school s ON s.school_id = q.school_id
           LEFT JOIN school j ON j.school_id = q.junior_id
+          LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout
+                 ON tout.from_plan_id = q.plan_id
          WHERE {' AND '.join(where)}
          ORDER BY q.batch, q.school_id, q.plan_id
     """
@@ -96,8 +100,12 @@ def list_plans(con, *, year: int, ver: int, school_id=None, batch=None) -> list[
 def get_plan(con, plan_id: int) -> dict:
     row = first(con.execute(
         "SELECT q.*, s.school_name, j.school_name AS junior_name, p.ctrl_line, p.init_quota,"
-        " p.parent_id, p.status FROM v_plan_quota q JOIN plan p ON p.plan_id=q.plan_id"
+        " p.parent_id, p.status, IFNULL(tout.amt, 0) AS transfer_out,"
+        " q.remain - IFNULL(tout.amt, 0) AS actual_remain"
+        " FROM v_plan_quota q JOIN plan p ON p.plan_id=q.plan_id"
         " JOIN school s ON s.school_id=q.school_id LEFT JOIN school j ON j.school_id=q.junior_id"
+        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout"
+        "   ON tout.from_plan_id=q.plan_id"
         " WHERE q.plan_id=?", (plan_id,)))
     if row is None:
         raise AppError("E-NOT-FOUND", f"计划 {plan_id} 不存在", 404)

@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine import precheck, reason            # noqa: E402
-from engine.batch import new_run, rerun, run_engine  # noqa: E402
+from engine.batch import continue_run, new_run, rerun, run_engine  # noqa: E402
 
 
 def _con(db) -> sqlite3.Connection:
@@ -150,3 +150,35 @@ def test_rerun_rejects_unfinished_run(small_db):
             rerun(con, run_id)
     finally:
         con.close()
+
+
+def test_zz_plan_ctrl_line_blocks_under_threshold(small_db):
+    """自主招生计划级 ctrl_line 高于考生分数时，即使高于全市 ctrl_b1 与 L，也不得在第一批录取。"""
+    con = _con(small_db)
+    try:
+        con.execute("UPDATE plan SET ctrl_line=760 WHERE school_id='H1' AND batch=1")
+        res = run_engine(con, year=2027, ver=1, run_code="ZZ-LINE", scope=1)
+        con.commit()
+    finally:
+        con.close()
+    assert res["ok"] is True
+    assert res["admitted"] == 0
+    assert all(c["ok"] for c in res["checks"])
+
+
+def test_continue_run_four_steps_equals_full_run(small_db):
+    """引擎级分批连续衔接（1 -> 2+结转 -> 3 -> 4）最终录取与完整运行一致。"""
+    con = _con(small_db)
+    try:
+        r1 = run_engine(con, year=2027, ver=1, run_code="C-B1", scope=1)
+        r2 = continue_run(con, year=2027, ver=1, run_code="C-B2", scope=2, prev_run_id=r1["run_id"])
+        r3 = continue_run(con, year=2027, ver=1, run_code="C-B3", scope=3, prev_run_id=r2["run_id"])
+        r4 = continue_run(con, year=2027, ver=1, run_code="C-B4", scope=4, prev_run_id=r3["run_id"])
+        con.commit()
+    finally:
+        con.close()
+    assert r1["ok"] and r1["admitted"] == 1
+    assert r2["ok"] and r2["admitted"] == 8 and r2["totals"]["tin"] == 7
+    assert r3["ok"] and r3["admitted"] == 14 and r3["totals"]["tin"] == 7
+    assert r4["ok"] and r4["admitted"] == 15 and r4["totals"]["remain"] == 26
+    assert all(c["ok"] for c in r4["checks"])

@@ -29,6 +29,9 @@ export interface RunRow {
   year: number
   ver: number
   scope_batch: number
+  scope_text?: string
+  completed_batches?: number[]
+  continue_from?: number | null
   mode: number
   rerun_of: number | null
   status: number
@@ -39,6 +42,11 @@ export interface RunRow {
   remark: string | null
   admitted: number
   transfer_cnt: number
+  transfer_out?: number
+  actual_remain?: number | null
+  is_active?: boolean
+  has_snapshot?: boolean
+  viewable?: boolean
   [k: string]: unknown
 }
 
@@ -49,6 +57,19 @@ export interface Totals {
   eff: number
   admitted: number
   remain: number
+}
+
+export interface QuotaSummary {
+  plans: number
+  init_quota: number
+  transfer_in: number
+  transfer_out: number
+  eff_quota: number
+  admitted: number
+  booked_remain: number
+  actual_remain: number
+  rate: number
+  actual_rate: number
 }
 
 export interface CheckRow {
@@ -132,9 +153,11 @@ export interface PlanRow {
   init_quota: number
   ctrl_line: number
   transfer_in: number
+  transfer_out?: number
   eff_quota: number
   admitted: number
   remain: number
+  actual_remain?: number
   rate: number
 }
 
@@ -158,6 +181,8 @@ export interface SummaryRow {
   eff_quota: number
   admitted: number
   remain: number
+  transfer_out?: number
+  actual_remain?: number
   min_score: number | null
   last_student: string | null
   last_score: number | null
@@ -184,6 +209,7 @@ export interface DetailRow {
 export interface ResultData {
   run: RunRow
   totals: Totals
+  quota_summary?: QuotaSummary
   summary: SummaryRow[]
   details: DetailRow[]
   unadmitted: Array<{ student_id: string; student_name: string; total_score: number; reason_code: string }>

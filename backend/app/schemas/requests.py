@@ -55,6 +55,8 @@ class RunIn(BaseModel):
     # 01 文档接口写的是 mode（0 完整、1—4 单批）；内部 sim_run.mode 另有 1/2 含义，
     # 这里把请求的 mode 映射到 scope_batch，避免和运行类型混淆。
     mode: int | None = Field(None, ge=0, le=4)
+    # 续跑前序运行编号：传入时基于该前序运行衔接执行下一批（仅支持 scope=2/3/4）
+    continue_from: int | None = Field(None, ge=1)
 
     @model_validator(mode="after")
     def _merge_mode(self):
@@ -62,6 +64,8 @@ class RunIn(BaseModel):
             if self.scope not in (0, self.mode):
                 raise ValueError("scope 与 mode 冲突，只能保留一个运行范围")
             self.scope = self.mode
+        if self.continue_from is not None and self.scope not in (2, 3, 4):
+            raise ValueError("分批续跑的目标批次只能是 2、3 或 4")
         return self
 
 

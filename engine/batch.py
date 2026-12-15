@@ -95,49 +95,38 @@ def new_run(con, *, year, ver, run_code, oper="阶段二推演", mode=1, rerun_o
     return cur.lastrowid
 
 
-def execute(con, run_id):
-    """按 4.1 执行一条已建好的运行：断言 status=0 → 预检 → 按范围跑批 → 结转 → 守恒 → 汇总。"""
-    row = con.execute(
-        "SELECT status, year, ver, IFNULL(scope_batch, 0) FROM sim_run WHERE run_id=?",
-        (run_id,)).fetchone()
-    if row is None:
-        raise LookupError(f"找不到运行 {run_id}")
-    if row[0] != 0:
-        raise RuntimeError("该运行已执行，不得重复执行")
-    year, ver, scope = row[1], row[2], row[3]
+def _completed_batches_from_run(scope: int, param_json: str | None) -> list[int]:
+    """解析一次运行已覆盖的批次列表。"""
+    if param_json:
+        try:
+            obj = json.loads(param_json)
+            if isinstance(obj, dict) and isinstance(obj.get("completed_batches"), list):
+                vals = [int(x) for x in obj["completed_batches"] if x in (1, 2, 3, 4)]
+                if vals:
+                    return sorted(set(vals))
+        except Exception:
+            pass
+    if scope == 0:
+        return [1, 2, 3, 4]
+    if scope in (1, 2, 3, 4):
+        return [scope]
+    return []
 
-    con.execute("UPDATE sim_run SET status=1, started_at=datetime('now','localtime')"
-                " WHERE run_id=?", (run_id,))
 
-    # 4.2 运行预检：12 项，任一阻塞项命中就中止，不产生任何录取数据
-    items = precheck.run(con, year=year, ver=ver, run_id=run_id)
-    bad = precheck.blocking(items)
-    if bad:
-        con.execute("UPDATE sim_run SET status=3, remark=?,"
-                    " finished_at=datetime('now','localtime') WHERE run_id=?",
-                    (precheck.remark(items), run_id))
-        return dict(run_id=run_id, ok=False, rounds=0, admitted=0, transfers=[], totals={},
-                    precheck=[i.as_dict() for i in items], checks=[])
-
-    p = load_params(con, year, ver)
+def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope):
+    """按指定 scope（0 完整；1-4 单批）推进投档与结转，返回 (本步轮次, 本步新增录取, 本步结转列表)。"""
     L, G1, STEP, CTRL = p["L"], p["G1"], p["STEP"], p["CTRL"]
     bands = p["K"] + 1
-    plans = load_plans(con, year, ver)
-    by_batch = {b: [x for x in plans if x["batch"] == b] for b in (1, 2, 3, 4)}
-
-    book = QuotaBook()
-    for pl in plans:
-        book.add_plan(pl["plan_id"], pl["init_quota"])
-    seq_map = {}
     rounds = 0
     admitted = 0
 
     # ---------------- 第一批：自主招生，按校内考核排名取人 ----------------
-    # scope=1 只跑本批；scope=0 完整运行同样先跑本批（4.1 顺序不变）
+    # 同时校验批次控制线 CTRL[1]、最低控制线 L 以及各高中单校计划控制线 pl["ctrl_line"]
     if scope in (0, 1):
         for pl in by_batch[1]:
+            floor_line = max(CTRL[1], L, pl["ctrl_line"])
             rows = con.execute(ZZ_SQL, dict(school_id=pl["school_id"],
-                                            floor_line=max(CTRL[1], L))).fetchall()
+                                            floor_line=floor_line)).fetchall()
             cands = [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
             if not cands:
                 continue
@@ -163,9 +152,10 @@ def execute(con, run_id):
             for g in range(1, bands + 1):
                 for k in range(1, BATCH_CAP[b] + 1):
                     for pl in by_batch[b]:
+                        eff_ctrl = max(CTRL[b], pl["ctrl_line"])
                         cands = fetch_candidates(
                             con, run_id=run_id, batch=b, grad_no=g, vol_no=k,
-                            school_id=pl["school_id"], ctrl_line=pl["ctrl_line"],
+                            school_id=pl["school_id"], ctrl_line=eff_ctrl,
                             base_l=L, base_g1=G1, step=STEP, junior_id=pl["junior_id"])
                         if not cands:
                             continue
@@ -191,7 +181,7 @@ def execute(con, run_id):
                                  "ADMIT", None, before, book.remain(pl["plan_id"]), n)
                             admitted += 1
 
-    # 4.1 的范围分支：0 完整；1 一批；2 二批+结转；3 结转+三批；4 四批
+    # 4.1 的范围分支：0 完整；1 一批；2 二批+结转；3 结转(幂等)+三批；4 四批
     if scope in (0, 2):
         run_batches([2])
     transfers = []
@@ -203,6 +193,60 @@ def execute(con, run_id):
         run_batches([3])
     elif scope == 4:
         run_batches([4])
+
+    return rounds, admitted, transfers
+
+
+def execute(con, run_id):
+    """按 4.1 执行一条已建好的运行：断言 status=0 → 预检 → 按范围跑批 → 结转 → 守恒 → 汇总。"""
+    row = con.execute(
+        "SELECT status, year, ver, IFNULL(scope_batch, 0), param_json FROM sim_run WHERE run_id=?",
+        (run_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"找不到运行 {run_id}")
+    if row[0] != 0:
+        raise RuntimeError("该运行已执行，不得重复执行")
+    year, ver, scope, param_json = row[1], row[2], row[3], row[4]
+    completed_batches = _completed_batches_from_run(scope, param_json)
+
+    con.execute("UPDATE sim_run SET status=1, started_at=datetime('now','localtime')"
+                " WHERE run_id=?", (run_id,))
+
+    # 4.2 运行预检：12 项，任一阻塞项命中就中止，不产生任何录取数据
+    items = precheck.run(con, year=year, ver=ver, run_id=run_id)
+    bad = precheck.blocking(items)
+    if bad:
+        con.execute("UPDATE sim_run SET status=3, remark=?,"
+                    " finished_at=datetime('now','localtime') WHERE run_id=?",
+                    (precheck.remark(items), run_id))
+        return dict(run_id=run_id, ok=False, rounds=0, admitted=0, transfers=[], totals={},
+                    precheck=[i.as_dict() for i in items], checks=[])
+
+    p = load_params(con, year, ver)
+    plans = load_plans(con, year, ver)
+    by_batch = {b: [x for x in plans if x["batch"] == b] for b in (1, 2, 3, 4)}
+
+    book = QuotaBook()
+    for pl in plans:
+        book.add_plan(pl["plan_id"], pl["init_quota"])
+    seq_map = {}
+
+    if scope != 0 and len(completed_batches) > 1:
+        # 重跑由分批续跑产生的历史运行：按原覆盖批次顺序完整重演
+        rounds, admitted, transfers = 0, 0, []
+        for b in completed_batches:
+            r_b, a_b, t_b = _run_scope_loop(
+                con, run_id, p=p, plans=plans, by_batch=by_batch,
+                book=book, seq_map=seq_map, scope=b,
+            )
+            rounds += r_b
+            admitted += a_b
+            transfers.extend(t_b)
+    else:
+        rounds, admitted, transfers = _run_scope_loop(
+            con, run_id, p=p, plans=plans, by_batch=by_batch,
+            book=book, seq_map=seq_map, scope=scope,
+        )
 
     # 4.1 收尾：守恒不成立就回滚本次运行的录取/日志/流水，并把运行标成失败
     results = check_mod.verify(con, run_id)
@@ -224,6 +268,154 @@ def execute(con, run_id):
                 (precheck.summary(items), run_id))
     return dict(run_id=run_id, ok=True, rounds=rounds, admitted=admitted,
                 transfers=transfers, totals=book.totals(),
+                completed_batches=completed_batches,
+                precheck=[i.as_dict() for i in items],
+                checks=[dict(code=r.code, title=r.title, ok=r.ok, detail=r.detail)
+                        for r in results])
+
+
+def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
+                 prev_con=None, oper="分批续跑"):
+    """基于前序分批运行继续执行下一批（1 -> 2+结转 -> 3 -> 4）。
+
+    从 prev_con（默认为 con）继承 prev_run_id 的录取明细、结转流水与投档日志，
+    在清空当前明细表并通过 12 项预检后，恢复名额账本并无缝衔接执行 scope 批。
+    """
+    if scope not in (2, 3, 4):
+        raise ValueError(f"续跑目标批次只能是 2、3、4，收到 {scope}")
+    src = prev_con or con
+    prev = src.execute(
+        "SELECT year, ver, IFNULL(scope_batch, 0), status, param_json"
+        "  FROM sim_run WHERE run_id=?", (prev_run_id,)).fetchone()
+    if prev is None:
+        raise LookupError(f"找不到前序运行 {prev_run_id}")
+    p_year, p_ver, p_scope, p_status, p_param = prev
+    if p_status != 2:
+        raise RuntimeError(f"前序运行 R{prev_run_id} 未完成，不能续跑")
+    if (p_year, p_ver) != (year, ver):
+        raise RuntimeError(f"前序运行版本 {p_year}-V{p_ver} 与当前版本 {year}-V{ver} 不一致")
+
+    prev_batches = _completed_batches_from_run(p_scope, p_param)
+    if not prev_batches or max(prev_batches) != scope - 1:
+        raise RuntimeError(
+            f"批次衔接不合法：前序已完成批次 {prev_batches}，下一步只能衔接第 {max(prev_batches) + 1 if prev_batches else 1} 批，不能直接跑第 {scope} 批"
+        )
+
+    # 先从前序运行读取明细（清主库明细前完成拷贝，避免丢失）
+    prev_admissions = src.execute(
+        "SELECT student_id, plan_id, batch, grad_no, vol_no, seq_no, total_score, tie_no, admitted_at"
+        "  FROM admission WHERE run_id=? ORDER BY batch, plan_id, seq_no",
+        (prev_run_id,)).fetchall()
+    prev_transfers = src.execute(
+        "SELECT from_plan_id, to_plan_id, school_id, from_remain, amount, seq_no, created_at"
+        "  FROM transfer_log WHERE run_id=? ORDER BY seq_no, from_plan_id",
+        (prev_run_id,)).fetchall()
+    prev_logs = src.execute(
+        "SELECT batch, grad_no, vol_no, plan_id, student_id, action, reason_code,"
+        "       quota_before, quota_after, seq_no, created_at"
+        "  FROM bid_log WHERE run_id=? ORDER BY log_id",
+        (prev_run_id,)).fetchall()
+
+    # 清掉当前明细表（保留 sim_run 历史），以通过 P-08 与视图单运行口径
+    for t in ("transfer_log", "bid_log", "admission"):
+        con.execute(f"DELETE FROM {t}")
+
+    completed_batches = prev_batches + [scope]
+    param_obj = load_params(con, year, ver)
+    param_obj["continue_from"] = prev_run_id
+    param_obj["completed_batches"] = completed_batches
+
+    run_id = new_run(
+        con, year=year, ver=ver, run_code=run_code, oper=oper,
+        mode=1, rerun_of=prev_run_id,
+        param_json=json.dumps(param_obj, ensure_ascii=False), scope=scope,
+    )
+    con.execute("UPDATE sim_run SET status=1, started_at=datetime('now','localtime')"
+                " WHERE run_id=?", (run_id,))
+
+    # 12 项预检
+    items = precheck.run(con, year=year, ver=ver, run_id=run_id)
+    bad = precheck.blocking(items)
+    if bad:
+        con.execute("UPDATE sim_run SET status=3, remark=?,"
+                    " finished_at=datetime('now','localtime') WHERE run_id=?",
+                    (precheck.remark(items), run_id))
+        return dict(run_id=run_id, ok=False, rounds=0, admitted=0, batch_admitted=0,
+                    transfers=[], totals={}, continue_from=prev_run_id,
+                    completed_batches=prev_batches,
+                    precheck=[i.as_dict() for i in items], checks=[])
+
+    # 继承前序批次明细到新 run_id
+    if prev_admissions:
+        con.executemany(
+            "INSERT INTO admission (run_id, student_id, plan_id, batch, grad_no, vol_no,"
+            " seq_no, total_score, tie_no, admitted_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            [(run_id, *r) for r in prev_admissions],
+        )
+    if prev_transfers:
+        con.executemany(
+            "INSERT INTO transfer_log (run_id, from_plan_id, to_plan_id, school_id,"
+            " from_remain, amount, seq_no, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            [(run_id, *r) for r in prev_transfers],
+        )
+    if prev_logs:
+        con.executemany(
+            "INSERT INTO bid_log (run_id, batch, grad_no, vol_no, plan_id, student_id,"
+            " action, reason_code, quota_before, quota_after, seq_no, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(run_id, *r) for r in prev_logs],
+        )
+
+    p = load_params(con, year, ver)
+    plans = load_plans(con, year, ver)
+    by_batch = {b: [x for x in plans if x["batch"] == b] for b in (1, 2, 3, 4)}
+
+    # 基于继承后的明细恢复名额账本与计划顺序号
+    book = QuotaBook()
+    tin_map = {pid: amt for pid, amt in con.execute(
+        "SELECT to_plan_id, SUM(amount) FROM transfer_log WHERE run_id=? GROUP BY to_plan_id",
+        (run_id,))}
+    adm_map = {pid: cnt for pid, cnt in con.execute(
+        "SELECT plan_id, COUNT(*) FROM admission WHERE run_id=? GROUP BY plan_id",
+        (run_id,))}
+    for pl in plans:
+        pid = pl["plan_id"]
+        book.add_plan(pid, pl["init_quota"], tin_map.get(pid, 0))
+        book.get(pid).admitted = adm_map.get(pid, 0)
+
+    seq_map = {pid: mx for pid, mx in con.execute(
+        "SELECT plan_id, MAX(seq_no) FROM admission WHERE run_id=? GROUP BY plan_id",
+        (run_id,))}
+
+    rounds, batch_admitted, transfers = _run_scope_loop(
+        con, run_id, p=p, plans=plans, by_batch=by_batch,
+        book=book, seq_map=seq_map, scope=scope,
+    )
+
+    # C1—C5 守恒断言
+    results = check_mod.verify(con, run_id)
+    failed = [r for r in results if not r.ok]
+    if failed:
+        for t in ("admission", "bid_log", "transfer_log"):
+            con.execute(f"DELETE FROM {t} WHERE run_id=?", (run_id,))
+        con.execute(
+            "UPDATE sim_run SET status=3, remark=?,"
+            " finished_at=datetime('now','localtime') WHERE run_id=?",
+            ("断言失败：" + "、".join(r.code for r in failed) + "（已回滚本次运行的明细）", run_id))
+        return dict(run_id=run_id, ok=False, rounds=rounds, admitted=0, batch_admitted=0,
+                    transfers=[], totals=book.totals(), continue_from=prev_run_id,
+                    completed_batches=prev_batches,
+                    precheck=[i.as_dict() for i in items],
+                    checks=[dict(code=r.code, title=r.title, ok=r.ok, detail=r.detail)
+                            for r in results])
+
+    con.execute("UPDATE sim_run SET status=2, remark=?,"
+                " finished_at=datetime('now','localtime') WHERE run_id=?",
+                (precheck.summary(items), run_id))
+    totals = book.totals()
+    return dict(run_id=run_id, ok=True, rounds=rounds, admitted=totals["admitted"],
+                batch_admitted=batch_admitted, transfers=transfers, totals=totals,
+                continue_from=prev_run_id, completed_batches=completed_batches,
                 precheck=[i.as_dict() for i in items],
                 checks=[dict(code=r.code, title=r.title, ok=r.ok, detail=r.detail)
                         for r in results])

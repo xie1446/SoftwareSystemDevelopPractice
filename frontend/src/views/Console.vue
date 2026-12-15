@@ -6,29 +6,52 @@ import { get, post, ApiError } from '../api/http'
 import { useAsync } from '../composables/useAsync'
 import { useMetaStore } from '../stores/meta'
 import PageState from '../components/PageState.vue'
-import type { CheckRow, PlanRow, PrecheckRow, RunRow } from '../types'
+import type { CheckRow, PlanRow, PrecheckRow, QuotaSummary, RunRow } from '../types'
 
 interface RunResponse {
   run_id: number
   rounds: number
   admitted: number
+  batch_admitted?: number
+  completed_batches?: number[]
+  continue_from?: number | null
   totals: Record<string, number>
+  quota_summary?: QuotaSummary
   checks: CheckRow[]
   precheck: PrecheckRow[]
 }
+
+const SCOPE_OPTIONS = [
+  { value: 0, label: '完整投档（第1→4批）' },
+  { value: 1, label: '第1批 · 自主招生' },
+  { value: 2, label: '第2批 · 名额分配（含结转）' },
+  { value: 3, label: '第3批 · 统招' },
+  { value: 4, label: '第4批 · 统招' }
+]
+
+const BATCH_STEPS = [
+  { batch: 1, title: '第1批 自招', desc: '按校内考核排名录取，校验 L/批次线/单校线' },
+  { batch: 2, title: '第2批 名额分配', desc: '初中学校隔离投档，结束后一二批余额结转三批' },
+  { batch: 3, title: '第3批 统招', desc: '全区梯度投档（含一二批结转名额）' },
+  { batch: 4, title: '第4批 统招', desc: '第四批统招梯度投档' }
+]
 
 const router = useRouter()
 const meta = useMetaStore()
 
 const runCode = ref('2027-V1-R01')
+const selectedScope = ref<number>(0)
+
+function nextRunCode(items: RunRow[], suffix = ''): string {
+  const maxId = items.reduce((m, r) => Math.max(m, r.run_id), 0)
+  const base = `${meta.year}-V${meta.ver}-R${String(maxId + 1).padStart(2, '0')}`
+  return suffix ? `${base}-${suffix}` : base
+}
+
 const runs = useAsync(async () => {
+  await meta.load()
   const d = await get<{ items: RunRow[] }>('/runs', { page: 1, size: 20 })
-  if (d.items[0]) {
-    const last = d.items[0]
-    if (last.status === 2 && !runCode.value.startsWith('2027-V1-R0')) {
-      runCode.value = `2027-V1-R${String(last.run_id + 1).padStart(2, '0')}`
-    }
-  }
+  runCode.value = nextRunCode(d.items)
   return d
 })
 
@@ -46,9 +69,21 @@ const plans = useAsync(async () => {
   return d.items
 })
 
-const latest = useAsync(async () => {
-  const d = await get<{ items: RunRow[] }>('/runs', { page: 1, size: 1 })
-  return d.items[0] ?? null
+const latest = computed<RunRow | null>(() => runs.data.value?.items[0] ?? null)
+
+const activeCompletedBatches = computed<number[]>(() => {
+  const r = latest.value
+  if (!r || r.status !== 2) return []
+  return r.completed_batches ?? (r.scope_batch === 0 ? [1, 2, 3, 4] : [r.scope_batch])
+})
+
+const nextSequentialBatch = computed<number | null>(() => {
+  const r = latest.value
+  if (!r || r.status !== 2 || !r.viewable) return null
+  const done = activeCompletedBatches.value
+  if (!done.length || done.includes(4)) return null
+  const maxB = Math.max(...done)
+  return maxB >= 1 && maxB < 4 ? maxB + 1 : null
 })
 
 const progress = ref<{ admitted: number; status: number; status_text: string; last_round: unknown } | null>(null)
@@ -63,11 +98,28 @@ const blockedItems = computed(() => {
 })
 
 const balanceRows = computed(() =>
-  plans.data.value?.map((p) => ({
-    ...p,
-    label: `${p.school_id}-B${p.batch}-${p.category}${p.junior_id ? '-' + p.junior_id : ''}`
-  })) ?? []
+  plans.data.value?.map((p) => {
+    const tout = p.transfer_out ?? 0
+    return {
+      ...p,
+      transfer_out: tout,
+      actual_remain: p.actual_remain ?? p.remain - tout,
+      label: `${p.school_id}-B${p.batch}-${p.category}${p.junior_id ? '-' + p.junior_id : ''}`
+    }
+  }) ?? []
 )
+
+const balanceSummary = computed(() => {
+  const rows = balanceRows.value
+  const init = rows.reduce((s, r) => s + r.init_quota, 0)
+  const tin = rows.reduce((s, r) => s + r.transfer_in, 0)
+  const tout = rows.reduce((s, r) => s + r.transfer_out, 0)
+  const eff = rows.reduce((s, r) => s + r.eff_quota, 0)
+  const admitted = rows.reduce((s, r) => s + r.admitted, 0)
+  const remain = rows.reduce((s, r) => s + r.remain, 0)
+  const actualRemain = rows.reduce((s, r) => s + r.actual_remain, 0)
+  return { init, tin, tout, eff, admitted, remain, actualRemain }
+})
 
 function stopPolling() {
   if (timer !== null) {
@@ -88,40 +140,54 @@ async function pollProgress(runId: number) {
   }
 }
 
-async function doRun() {
+async function executeRun(options: { scope: number; continueFrom?: number | null; code?: string }) {
+  const scopeLabel = SCOPE_OPTIONS.find((o) => o.value === options.scope)?.label ?? `第${options.scope}批`
+  const isContinue = options.continueFrom !== undefined && options.continueFrom !== null
+  const confirmMsg = isContinue
+    ? `将衔接运行 R${options.continueFrom} 的已录取名单与结转状态，继续执行「${scopeLabel}」，历史快照将自动保留。是否继续？`
+    : `将按 ${meta.year}-V${meta.ver} 开启新运行并执行「${scopeLabel}」（历史运行记录与快照将保留可回看），是否继续？`
+
   try {
-    await ElMessageBox.confirm(
-      `将清空全部历史运行明细，按 ${meta.year}-V${meta.ver} 重新投档，是否继续？`,
-      '执行投档',
-      { type: 'warning', confirmButtonText: '执行', cancelButtonText: '取消' }
-    )
+    await ElMessageBox.confirm(confirmMsg, isContinue ? '衔接执行下一批' : '执行投档', {
+      type: isContinue ? 'info' : 'warning',
+      confirmButtonText: '执行',
+      cancelButtonText: '取消'
+    })
   } catch {
     return
   }
+
   running.value = true
   runError.value = null
   result.value = null
   progress.value = null
+  const code = (options.code ?? runCode.value).trim() || nextRunCode(runs.data.value?.items ?? [])
   try {
-    const p = post<RunResponse>('/runs', {
+    const payload: Record<string, unknown> = {
       year: meta.year,
       ver: meta.ver,
-      run_code: runCode.value.trim(),
-      scope: 0
-    })
+      run_code: code,
+      scope: options.scope
+    }
+    if (isContinue) {
+      payload.continue_from = options.continueFrom
+    }
+    const p = post<RunResponse>('/runs', payload)
     p.then(() => undefined).catch(() => undefined)
-    // 运行期间每 2 s 拉一次进度；运行请求返回后立刻停表。
     timer = window.setInterval(() => {
-      const id = result.value?.run_id ?? latest.data.value?.run_id
+      const id = result.value?.run_id ?? latest.value?.run_id
       if (id) void pollProgress(id)
     }, 2000)
     const r = await p
     result.value = r
     stopPolling()
-    await latest.run()
-    await plans.run()
-    ElMessage.success(`运行完成：${r.rounds} 轮 / 录取 ${r.admitted} 人`)
-    await router.push(`/runs/${r.run_id}`)
+    await Promise.all([runs.run(), plans.run()])
+    const batchTip = r.batch_admitted !== undefined ? `（本批新增 ${r.batch_admitted} 人，累计 ${r.admitted} 人）` : `（录取 ${r.admitted} 人）`
+    ElMessage.success(`运行 R${r.run_id} 完成：${r.rounds} 轮 ${batchTip}`)
+    // 若已完成全部批次则自动跳转结果页；分批中途停留在控制台方便继续衔接下一批
+    if (options.scope === 0 || options.scope === 4) {
+      await router.push(`/runs/${r.run_id}`)
+    }
   } catch (e) {
     runError.value = e as ApiError
     ElMessage.error(`${runError.value.code} · ${runError.value.message}`)
@@ -131,17 +197,35 @@ async function doRun() {
   }
 }
 
+function doRun() {
+  return executeRun({ scope: selectedScope.value })
+}
+
+function doContinueNext() {
+  if (!latest.value || !nextSequentialBatch.value) return
+  const nextB = nextSequentialBatch.value
+  const code = nextRunCode(runs.data.value?.items ?? [], `B${nextB}`)
+  return executeRun({ scope: nextB, continueFrom: latest.value.run_id, code })
+}
+
+function stepStatus(batch: number): 'finish' | 'process' | 'wait' {
+  const done = activeCompletedBatches.value
+  if (done.includes(batch)) return 'finish'
+  if (nextSequentialBatch.value === batch) return 'process'
+  return 'wait'
+}
+
 function tagType(ok: boolean) {
   return ok ? 'success' : 'danger'
 }
 
 onMounted(async () => {
   await meta.load()
-  await Promise.all([runs.run(), precheck.run(), plans.run(), latest.run()])
-  if (latest.data.value?.status === 1) {
-    void pollProgress(latest.data.value.run_id)
+  await Promise.all([runs.run(), precheck.run(), plans.run()])
+  if (latest.value?.status === 1) {
+    void pollProgress(latest.value.run_id)
     timer = window.setInterval(() => {
-      if (latest.data.value) void pollProgress(latest.data.value.run_id)
+      if (latest.value) void pollProgress(latest.value.run_id)
     }, 2000)
   }
 })
@@ -179,14 +263,46 @@ onBeforeUnmount(stopPolling)
       </div>
 
       <div class="section">
-        <h3 class="section-title">执行</h3>
+        <h3 class="section-title">分批连续投档进度</h3>
+        <el-steps :active="activeCompletedBatches.length" align-center finish-status="success" style="margin-bottom: 14px">
+          <el-step
+            v-for="s in BATCH_STEPS"
+            :key="s.batch"
+            :title="s.title"
+            :description="s.desc"
+            :status="stepStatus(s.batch)"
+          />
+        </el-steps>
+
+        <div v-if="latest && nextSequentialBatch" style="margin-bottom: 12px">
+          <el-alert type="info" :closable="false" show-icon style="margin-bottom: 10px">
+            <template #title>
+              最近运行 <b>R{{ latest.run_id }}（{{ latest.run_code }}）</b> 已完成第
+              {{ activeCompletedBatches.join('、') }} 批（累计录取 {{ latest.admitted }} 人），可无缝衔接继续执行下一步：
+            </template>
+          </el-alert>
+          <div class="toolbar" style="margin-bottom: 0">
+            <el-button type="success" :loading="running" @click="doContinueNext">
+              衔接 R{{ latest.run_id }} 执行第 {{ nextSequentialBatch }} 批
+            </el-button>
+            <el-button @click="router.push(`/runs/${latest.run_id}`)">查看当前批结果</el-button>
+          </div>
+        </div>
+
+        <h3 class="section-title" style="margin-top: 8px">开启新投档</h3>
         <div class="toolbar">
           <span class="muted">运行号</span>
-          <el-input v-model="runCode" style="width: 220px" maxlength="40" />
-          <el-button type="primary" :loading="running" @click="doRun">执行完整投档</el-button>
+          <el-input v-model="runCode" style="width: 210px" maxlength="40" />
+          <span class="muted">执行范围</span>
+          <el-select v-model="selectedScope" style="width: 220px">
+            <el-option v-for="o in SCOPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+          </el-select>
+          <el-button type="primary" :loading="running" @click="doRun">
+            {{ selectedScope === 0 ? '执行完整投档' : `执行第 ${selectedScope} 批` }}
+          </el-button>
           <el-button @click="precheck.run()">重新预检</el-button>
-          <span v-if="latest.data.value" class="muted">
-            最近运行 R{{ latest.data.value.run_id }} · {{ latest.data.value.status_text }}
+          <span v-if="latest" class="muted">
+            最近运行 R{{ latest.run_id }} · {{ latest.scope_text ?? `范围${latest.scope_batch}` }} · {{ latest.status_text }}
           </span>
         </div>
 
@@ -234,16 +350,25 @@ onBeforeUnmount(stopPolling)
       </div>
 
       <div class="section">
-        <h3 class="section-title">余额面板（计划 × 名额）</h3>
+        <div class="row-between" style="margin-bottom: 10px">
+          <h3 class="section-title" style="margin: 0">余额面板（计划 × 名额）</h3>
+          <span class="muted">
+            初始 {{ balanceSummary.init }} ｜ 内部结转 {{ balanceSummary.tout }} ｜ 已录 {{ balanceSummary.admitted }} ｜
+            账面余额 {{ balanceSummary.remain }} ｜ <b>实际剩余 {{ balanceSummary.actualRemain }}</b>
+          </span>
+        </div>
         <PageState :loading="plans.loading.value" :error="plans.error.value" :empty="!balanceRows.length">
           <el-table :data="balanceRows" size="small" max-height="360">
             <el-table-column prop="label" label="计划" min-width="150" />
             <el-table-column prop="school_name" label="学校" min-width="120" />
-            <el-table-column prop="init_quota" label="初始" width="80" />
-            <el-table-column prop="transfer_in" label="转入" width="80" />
-            <el-table-column prop="eff_quota" label="有效" width="80" />
-            <el-table-column prop="admitted" label="已录" width="80" />
-            <el-table-column prop="remain" label="余额" width="80" />
+            <el-table-column prop="ctrl_line" label="控制线" width="75" />
+            <el-table-column prop="init_quota" label="初始" width="70" />
+            <el-table-column prop="transfer_in" label="转入" width="70" />
+            <el-table-column prop="transfer_out" label="转出" width="70" />
+            <el-table-column prop="eff_quota" label="有效" width="70" />
+            <el-table-column prop="admitted" label="已录" width="70" />
+            <el-table-column prop="remain" label="账面余" width="75" />
+            <el-table-column prop="actual_remain" label="实际余" width="75" />
           </el-table>
         </PageState>
       </div>

@@ -42,14 +42,116 @@ def test_checks_c1_c5_exposed(client):
     assert [c["code"] for c in checks] == ["C1", "C2", "C3", "C4-计划", "C4-学校", "C4-批次", "C5"]
 
 
-def test_repeat_run_clears_and_new_id(client):
-    first = run_once(client).json()
-    second = run_once(client).json()
+def test_repeat_run_preserves_history_snapshot(client):
+    first = run_once(client, run_code="2027-V1-R01").json()
+    second = run_once(client, run_code="2027-V1-R02").json()
     assert second["run_id"] > first["run_id"]
     assert second["totals"] == BASE_TOTALS
-    # 新运行会清掉上一轮的 sim_run 行与全部明细：旧运行号查询应为 404
-    old = client.get(f"/api/runs/{first['run_id']}/result")
-    assert old.status_code == 404 and old.json()["code"] == "E-NOT-FOUND"
+    # 新运行保留历史 sim_run 与独立快照：旧运行的结果、统计、轨迹与导出均可完整回看
+    old_res = client.get(f"/api/runs/{first['run_id']}/result")
+    assert old_res.status_code == 200
+    assert old_res.json()["totals"] == BASE_TOTALS
+    assert len(old_res.json()["details"]) == 15
+
+    old_ov = client.get(f"/api/stats/overview?run_id={first['run_id']}")
+    assert old_ov.status_code == 200 and old_ov.json()["actual_remain"] == 19
+
+    old_trk = client.get(f"/api/students/K01/track?run_id={first['run_id']}")
+    assert old_trk.status_code == 200 and old_trk.json()["final"] == "ADMITTED"
+
+    old_exp = client.get(f"/api/exports/summary?run_id={first['run_id']}")
+    assert old_exp.status_code == 200
+
+
+def test_sequential_batch_runs_match_full_run(client):
+    """按批连续衔接（1 -> 2+结转 -> 3 -> 4）最终结果必须与一键完整投档零差异，且中间态快照可回看。"""
+    full = run_once(client, run_code="FULL-REF", scope=0).json()
+    full_res = client.get(f"/api/runs/{full['run_id']}/result").json()
+
+    r1 = client.post("/api/runs", json={"year": 2027, "ver": 1, "run_code": "STEP-B1", "scope": 1})
+    assert r1.status_code == 201 and r1.json()["admitted"] == 1
+    id1 = r1.json()["run_id"]
+
+    r2 = client.post("/api/runs", json={
+        "year": 2027, "ver": 1, "run_code": "STEP-B2", "scope": 2, "continue_from": id1,
+    })
+    assert r2.status_code == 201
+    assert r2.json()["admitted"] == 8 and r2.json()["batch_admitted"] == 7
+    assert r2.json()["totals"]["tin"] == 7
+    id2 = r2.json()["run_id"]
+
+    r3 = client.post("/api/runs", json={
+        "year": 2027, "ver": 1, "run_code": "STEP-B3", "scope": 3, "continue_from": id2,
+    })
+    assert r3.status_code == 201
+    assert r3.json()["admitted"] == 14 and r3.json()["batch_admitted"] == 6
+    assert r3.json()["totals"]["tin"] == 7
+    id3 = r3.json()["run_id"]
+
+    r4 = client.post("/api/runs", json={
+        "year": 2027, "ver": 1, "run_code": "STEP-B4", "scope": 4, "continue_from": id3,
+    })
+    assert r4.status_code == 201
+    assert r4.json()["admitted"] == 15 and r4.json()["batch_admitted"] == 1
+    assert r4.json()["totals"] == BASE_TOTALS
+    assert all(c["ok"] for c in r4.json()["checks"])
+    id4 = r4.json()["run_id"]
+
+    step_res = client.get(f"/api/runs/{id4}/result").json()
+    full_pairs = [(d["student_id"], d["plan_id"], d["batch"], d["seq_no"]) for d in full_res["details"]]
+    step_pairs = [(d["student_id"], d["plan_id"], d["batch"], d["seq_no"]) for d in step_res["details"]]
+    assert step_pairs == full_pairs
+
+    # 中间批次历史快照均可独立回看
+    assert len(client.get(f"/api/runs/{id1}/result").json()["details"]) == 1
+    assert len(client.get(f"/api/runs/{id2}/result").json()["details"]) == 8
+    assert len(client.get(f"/api/runs/{id3}/result").json()["details"]) == 14
+
+
+def test_continue_batch_invalid_sequence_409(client):
+    r1 = client.post("/api/runs", json={"year": 2027, "ver": 1, "run_code": "SEQ-B1", "scope": 1})
+    assert r1.status_code == 201
+    id1 = r1.json()["run_id"]
+    bad = client.post("/api/runs", json={
+        "year": 2027, "ver": 1, "run_code": "SEQ-SKIP-B3", "scope": 3, "continue_from": id1,
+    })
+    assert bad.status_code == 409 and bad.json()["code"] == "E-RUN-SEQUENCE"
+
+
+def test_zz_school_ctrl_line_enforced(client, db_path):
+    """第一批自主招生必须同时满足单校 plan.ctrl_line：提高 H1 自招控制线至 760 后，750 分的 K01 不得在第一批被录。"""
+    con = sqlite3.connect(db_path)
+    con.execute("PRAGMA foreign_keys=ON")
+    con.execute("UPDATE plan SET ctrl_line=760 WHERE school_id='H1' AND batch=1")
+    con.commit()
+    con.close()
+
+    r = client.post("/api/runs", json={"year": 2027, "ver": 1, "run_code": "ZZ-CTRL", "scope": 1})
+    assert r.status_code == 201
+    assert r.json()["admitted"] == 0
+    assert all(c["ok"] for c in r.json()["checks"])
+
+
+def test_dual_quota_stats_metrics(client):
+    """名额统计同时提供账面余额（26）与扣除内部结转后的实际最终剩余名额（19）。"""
+    rid = run_once(client, run_code="STATS-DUAL").json()["run_id"]
+    ov = client.get(f"/api/stats/overview?run_id={rid}").json()
+    assert ov["init_quota"] == 34
+    assert ov["transfer_out"] == 7
+    assert ov["eff_quota"] == 41
+    assert ov["admitted"] == 15
+    assert ov["remain"] == 26
+    assert ov["booked_remain"] == 26
+    assert ov["actual_remain"] == 19
+    assert ov["actual_rate"] == round(15 / 34, 4)
+
+    plans = client.get(f"/api/stats/plans?run_id={rid}").json()["items"]
+    assert sum(p["transfer_out"] for p in plans) == 7
+    assert sum(p["actual_remain"] for p in plans) == 19
+
+    res = client.get(f"/api/runs/{rid}/result").json()
+    assert res["quota_summary"]["actual_remain"] == 19
+    assert res["quota_summary"]["booked_remain"] == 26
 
 
 def test_concurrent_run_busy(client, db_path):

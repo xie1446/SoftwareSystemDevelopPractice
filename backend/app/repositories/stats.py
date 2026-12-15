@@ -11,19 +11,30 @@ def overview(con, run_id: int) -> dict:
         " IFNULL(SUM(admitted),0) AS admitted, IFNULL(SUM(remain),0) AS remain"
         " FROM v_result_summary")) or {}
     init = first(con.execute("SELECT IFNULL(SUM(init_quota),0) AS n FROM plan"))["n"]
+    transfer_out = first(con.execute(
+        "SELECT IFNULL(SUM(amount),0) AS n FROM transfer_log WHERE run_id=?",
+        (run_id,)))["n"]
     students = first(con.execute("SELECT COUNT(*) AS n FROM student"))["n"]
     unadm = first(con.execute(
         "SELECT COUNT(*) AS n FROM student s WHERE NOT EXISTS"
         " (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)",
         (run_id,)))["n"]
     eff = t["eff"] or 0
+    admitted = t["admitted"] or 0
+    booked_remain = t["remain"] or 0
+    actual_remain = booked_remain - transfer_out
     return {
         "plans": t["plans"] or 0,
         "init_quota": init,
+        "transfer_in": transfer_out,
+        "transfer_out": transfer_out,
         "eff_quota": eff,
-        "admitted": t["admitted"] or 0,
-        "remain": t["remain"] or 0,
-        "rate": round((t["admitted"] or 0) / eff, 4) if eff else 0,
+        "admitted": admitted,
+        "remain": booked_remain,
+        "booked_remain": booked_remain,
+        "actual_remain": actual_remain,
+        "rate": round(admitted / eff, 4) if eff else 0,
+        "actual_rate": round(admitted / init, 4) if init else 0,
         "students": students,
         "unadmitted": unadm,
         "admit_rate": round((students - unadm) / students, 4) if students else 0,
@@ -33,11 +44,15 @@ def overview(con, run_id: int) -> dict:
 def plan_stats(con, run_id: int) -> list[dict]:
     return dicts(con.execute(
         "SELECT q.plan_id, q.year, q.ver, q.school_id, s.school_name, q.batch, q.category,"
-        " q.junior_id, j.school_name AS junior_name, q.init_quota, q.transfer_in, q.eff_quota,"
-        " q.admitted, q.remain, q.rate"
+        " q.junior_id, j.school_name AS junior_name, q.init_quota, q.transfer_in,"
+        " IFNULL(tout.amt, 0) AS transfer_out, q.eff_quota,"
+        " q.admitted, q.remain, q.remain - IFNULL(tout.amt, 0) AS actual_remain, q.rate"
         " FROM v_plan_quota q JOIN school s ON s.school_id=q.school_id"
         " LEFT JOIN school j ON j.school_id=q.junior_id"
-        " ORDER BY q.batch, q.school_id, q.plan_id"))
+        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log"
+        "             WHERE run_id=? GROUP BY from_plan_id) tout"
+        "   ON tout.from_plan_id=q.plan_id"
+        " ORDER BY q.batch, q.school_id, q.plan_id", (run_id,)))
 
 
 def score_buckets(con, run_id: int, bucket: int = 10) -> list[dict]:

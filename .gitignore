@@ -7,6 +7,7 @@ data/*.db-shm
 data/backup/
 data/imports/
 data/experiments/
+data/run_snapshots/
 data/*.log
 data/*.err
 data/*.csv

@@ -126,7 +126,8 @@ SELECT a.student_id, a.batch, a.vol_no, a.plan_id, a.grad_no,
        s.total_score AS s_score, s.tie_no AS s_tie, s.junior_id AS s_junior,
        v.vol_no AS v_no, v.valid_flag,
        z.qual_status,
-       sv.base_l, sv.base_g1, sv.grad_step, sv.grad_cnt
+       sv.base_l, sv.base_g1, sv.grad_step, sv.grad_cnt,
+       sv.ctrl_b1, sv.ctrl_b2, sv.ctrl_b3, sv.ctrl_b4
   FROM admission a
   JOIN plan        p  ON p.plan_id = a.plan_id
   JOIN student     s  ON s.student_id = a.student_id
@@ -156,6 +157,9 @@ def check_c3(con, run_id) -> Result:
             bad.append(f"{tag} 志愿序号 {d['vol_no']} 超上限")
         if d["total_score"] < d["base_l"]:
             bad.append(f"{tag} {d['total_score']} < L {d['base_l']}")
+        batch_ctrl = d.get(f"ctrl_b{d['batch']}", d["base_l"])
+        if d["total_score"] < batch_ctrl:
+            bad.append(f"{tag} {d['total_score']} < 批次控制线 {batch_ctrl}")
         if d["total_score"] < d["ctrl_line"]:
             bad.append(f"{tag} {d['total_score']} < 计划控制线 {d['ctrl_line']}")
         if d["batch"] == 2 and d["s_junior"] != d["junior_id"]:

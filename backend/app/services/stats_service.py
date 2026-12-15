@@ -6,8 +6,8 @@ import sqlite3
 from collections import Counter
 
 from .. import engine_adapter as engine
-from ..repositories import runs as run_repo
 from ..repositories import stats as repo
+from . import snapshot_store
 
 REASON_TITLE = {
     "N-01": "低于控制线", "N-02": "未达计划控制线", "N-03": "未获自主招生资格",
@@ -17,18 +17,12 @@ REASON_TITLE = {
 }
 
 
-def _ensure(con, run_id: int) -> dict:
-    run = run_repo.get_run(con, run_id)
-    run_repo.require_finished(con, run)
-    return run
-
-
-def reason_distribution(con, run_id: int) -> list[dict]:
-    rows = repo.reason_counts(con, run_id)
+def _reason_distribution_on(rcon, run_id: int) -> list[dict]:
+    rows = repo.reason_counts(rcon, run_id)
     counter = Counter()
     samples = {}
     for r in rows:
-        code = engine.judge(con, run_id, r["student_id"])
+        code = engine.judge(rcon, run_id, r["student_id"])
         counter[code] += 1
         samples.setdefault(code, []).append(
             {"student_id": r["student_id"], "total_score": r["total_score"]})
@@ -38,27 +32,32 @@ def reason_distribution(con, run_id: int) -> list[dict]:
             for c, n in counter.most_common()]
 
 
+def reason_distribution(con, run_id: int) -> list[dict]:
+    with snapshot_store.open_run_conn(con, run_id) as rcon:
+        return _reason_distribution_on(rcon, run_id)
+
+
 def overview(con, run_id: int) -> dict:
-    _ensure(con, run_id)
-    data = repo.overview(con, run_id)
-    data["reasons"] = reason_distribution(con, run_id)
+    with snapshot_store.open_run_conn(con, run_id) as rcon:
+        data = repo.overview(rcon, run_id)
+        data["reasons"] = _reason_distribution_on(rcon, run_id)
     return data
 
 
 def plans(con, run_id: int) -> list[dict]:
-    _ensure(con, run_id)
-    return repo.plan_stats(con, run_id)
+    with snapshot_store.open_run_conn(con, run_id) as rcon:
+        return repo.plan_stats(rcon, run_id)
 
 
 def score_distribution(con, run_id: int, bucket: int = 10) -> list[dict]:
-    _ensure(con, run_id)
     if bucket not in (5, 10, 20):
         bucket = 10
-    return repo.score_buckets(con, run_id, bucket)
+    with snapshot_store.open_run_conn(con, run_id) as rcon:
+        return repo.score_buckets(rcon, run_id, bucket)
 
 
 def inversion(con, run_id: int) -> dict:
-    _ensure(con, run_id)
-    rows = repo.inversion(con, run_id)
+    with snapshot_store.open_run_conn(con, run_id) as rcon:
+        rows = repo.inversion(rcon, run_id)
     return {"items": rows, "count": len(rows),
             "note": "同一高中：二批子计划最低分 > 三批统招最低分即记倒挂；无三批录取的学校不参与比较"}

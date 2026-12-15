@@ -19,7 +19,8 @@ def precheck(body: PrecheckIn, con=Depends(get_conn)):
 @router.post("/runs", status_code=201)
 def start_run(body: RunIn, con=Depends(get_conn)):
     return run_service.start(con, year=body.year, ver=body.ver,
-                             run_code=body.run_code, scope=body.scope)
+                             run_code=body.run_code, scope=body.scope,
+                             continue_from=body.continue_from)
 
 
 @router.get("/runs")

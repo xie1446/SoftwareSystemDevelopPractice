@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { exportUrl, get } from '../api/http'
 import { useAsync } from '../composables/useAsync'
 import PageState from '../components/PageState.vue'
@@ -9,41 +9,64 @@ import type { EChartsOption } from 'echarts'
 import type { PlanRow, ResultData } from '../types'
 
 const route = useRoute()
-const runId = Number(route.params.id)
+const router = useRouter()
+const runId = computed(() => Number(route.params.id))
 
-const result = useAsync(() => get<ResultData>(`/runs/${runId}/result`))
+const result = useAsync(() => get<ResultData>(`/runs/${runId.value}/result`))
 const overview = useAsync(() =>
-  get<{ rate: number; admit_rate: number }>('/stats/overview', { run_id: runId })
+  get<{ rate: number; actual_rate: number; admit_rate: number; actual_remain: number; transfer_out: number }>(
+    '/stats/overview',
+    { run_id: runId.value }
+  )
 )
 const planStats = useAsync(async () => {
-  const d = await get<{ items: PlanRow[] }>('/stats/plans', { run_id: runId })
+  const d = await get<{ items: PlanRow[] }>('/stats/plans', { run_id: runId.value })
   return d.items
 })
 const scoreDist = useAsync(async () => {
   const d = await get<{ items: Array<{ bucket: number; admitted: number; unadmitted: number }> }>(
     '/stats/score-distribution',
-    { run_id: runId, bucket: 10 }
+    { run_id: runId.value, bucket: 10 }
   )
   return d.items
 })
 const reasons = useAsync(async () => {
   const d = await get<{ items: Array<{ code: string; title: string; count: number }> }>('/stats/reasons', {
-    run_id: runId
+    run_id: runId.value
   })
   return d.items
 })
 
+const quotaSummary = computed(() => {
+  const r = result.data.value
+  if (!r) return null
+  if (r.quota_summary) return r.quota_summary
+  const t = r.totals
+  return {
+    plans: t.plans,
+    init_quota: t.init,
+    transfer_in: t.tin,
+    transfer_out: t.tin,
+    eff_quota: t.eff,
+    admitted: t.admitted,
+    booked_remain: t.remain,
+    actual_remain: t.remain - t.tin,
+    rate: t.eff ? t.admitted / t.eff : 0,
+    actual_rate: t.init ? t.admitted / t.init : 0
+  }
+})
+
 const rateOption = computed<EChartsOption>(() => {
   const rows = [...(planStats.data.value ?? [])].sort((a, b) =>
-    `${a.school_id}-${a.batch}`.localeCompare(`${b.school_id}-${b.batch}`)
+    `${a.school_id}-${a.batch}-${a.junior_id ?? ''}`.localeCompare(`${b.school_id}-${b.batch}-${b.junior_id ?? ''}`)
   )
   return {
     tooltip: { trigger: 'axis' },
-    grid: { left: 48, right: 16, top: 24, bottom: 64 },
+    grid: { left: 48, right: 16, top: 38, bottom: 76 },
     xAxis: {
       type: 'category',
-      data: rows.map((r) => `${r.school_id}-B${r.batch}`),
-      axisLabel: { rotate: 45, fontSize: 10 }
+      data: rows.map((r) => `${r.school_id}-B${r.batch}${r.junior_id ? '-' + r.junior_id : ''}`),
+      axisLabel: { rotate: 45, fontSize: 10, interval: 0 }
     },
     yAxis: { type: 'value', name: '完成率(%)', max: 100 },
     series: [
@@ -62,9 +85,9 @@ const scoreOption = computed<EChartsOption>(() => {
   return {
     tooltip: { trigger: 'axis' },
     legend: { top: 0 },
-    grid: { left: 48, right: 16, top: 36, bottom: 32 },
+    grid: { left: 48, right: 16, top: 38, bottom: 32 },
     xAxis: { type: 'category', data: rows.map((r) => `${r.bucket}-${r.bucket + 9}`) },
-    yAxis: { type: 'value', name: '人数' },
+    yAxis: { type: 'value', name: '人数', minInterval: 1 },
     series: [
       { name: '已录取', type: 'bar', stack: 'total', data: rows.map((r) => r.admitted) },
       { name: '未录取', type: 'bar', stack: 'total', data: rows.map((r) => r.unadmitted) }
@@ -94,43 +117,79 @@ function displayScore(v: number | null | undefined) {
 }
 
 function openExport(kind: string) {
-  window.open(exportUrl(kind, runId), '_blank')
+  window.open(exportUrl(kind, runId.value), '_blank')
 }
 
-onMounted(() => {
+function loadAll() {
   void result.run()
   void overview.run()
   void planStats.run()
   void scoreDist.run()
   void reasons.run()
-})
+}
+
+watch(runId, loadAll)
+onMounted(loadAll)
 </script>
 
 <template>
   <div>
     <PageState :loading="result.loading.value" :error="result.error.value" :empty="!result.data.value">
-      <template v-if="result.data.value">
+      <template v-if="result.data.value && quotaSummary">
+        <div class="section">
+          <div class="row-between">
+            <div>
+              <b>R{{ result.data.value.run.run_id }} · {{ result.data.value.run.run_code }}</b>
+              <el-tag size="small" style="margin-left: 8px">
+                {{ result.data.value.run.scope_text ?? `范围 ${result.data.value.run.scope_batch}` }}
+              </el-tag>
+              <el-tag v-if="result.data.value.run.continue_from" size="small" type="info" style="margin-left: 6px">
+                衔接自 R{{ result.data.value.run.continue_from }}
+              </el-tag>
+              <span v-if="result.data.value.run.completed_batches?.length" class="muted" style="margin-left: 8px">
+                已覆盖批次：{{ result.data.value.run.completed_batches.map((b) => `第${b}批`).join(' → ') }}
+              </span>
+            </div>
+            <div>
+              <el-button size="small" @click="router.push(`/stats?run_id=${runId}`)">在统计页查看</el-button>
+              <el-button size="small" @click="router.push('/runs')">返回运行列表</el-button>
+            </div>
+          </div>
+        </div>
+
         <div class="card-grid">
           <div class="metric">
-            <div class="metric-label">计划数</div>
-            <div class="metric-value">{{ result.data.value.totals.plans }}</div>
+            <div class="metric-label">初始招生名额</div>
+            <div class="metric-value">{{ quotaSummary.init_quota }}</div>
+            <div class="metric-sub">计划数 {{ quotaSummary.plans }}</div>
           </div>
           <div class="metric">
-            <div class="metric-label">有效名额</div>
-            <div class="metric-value">{{ result.data.value.totals.eff }}</div>
+            <div class="metric-label">内部结转名额</div>
+            <div class="metric-value">{{ quotaSummary.transfer_out }}</div>
+            <div class="metric-sub">有效名额合计 {{ quotaSummary.eff_quota }}</div>
           </div>
           <div class="metric">
             <div class="metric-label">录取人数</div>
-            <div class="metric-value">{{ result.data.value.totals.admitted }}</div>
+            <div class="metric-value">{{ quotaSummary.admitted }}</div>
+            <div class="metric-sub">未录取 {{ result.data.value.unadmitted.length }} 人</div>
+          </div>
+          <div class="metric highlight">
+            <div class="metric-label">实际剩余名额</div>
+            <div class="metric-value">{{ quotaSummary.actual_remain }}</div>
+            <div class="metric-sub">扣除已转出 {{ quotaSummary.transfer_out }}</div>
           </div>
           <div class="metric">
-            <div class="metric-label">余额</div>
-            <div class="metric-value">{{ result.data.value.totals.remain }}</div>
+            <div class="metric-label">账面余额</div>
+            <div class="metric-value">{{ quotaSummary.booked_remain }}</div>
+            <div class="metric-sub">含未扣转出名额</div>
           </div>
           <div class="metric">
-            <div class="metric-label">名额完成率</div>
+            <div class="metric-label">实际完成率</div>
             <div class="metric-value">
-              {{ overview.data.value ? (overview.data.value.rate * 100).toFixed(1) + '%' : '—' }}
+              {{ (quotaSummary.actual_rate * 100).toFixed(1) }}%
+            </div>
+            <div class="metric-sub">
+              有效口径 {{ overview.data.value ? (overview.data.value.rate * 100).toFixed(1) + '%' : '—' }}
             </div>
           </div>
         </div>
@@ -146,17 +205,19 @@ onMounted(() => {
             </div>
           </div>
           <el-table :data="result.data.value.summary" size="small" max-height="360">
-            <el-table-column prop="school_id" label="学校" width="90" />
-            <el-table-column prop="batch" label="批次" width="70" />
-            <el-table-column prop="plan_cnt" label="计划数" width="80" />
-            <el-table-column prop="eff_quota" label="有效名额" width="90" />
-            <el-table-column prop="admitted" label="录取" width="80" />
-            <el-table-column prop="remain" label="余额" width="80" />
-            <el-table-column label="最低分" width="90">
+            <el-table-column prop="school_id" label="学校" width="80" />
+            <el-table-column prop="batch" label="批次" width="65" />
+            <el-table-column prop="plan_cnt" label="计划数" width="75" />
+            <el-table-column prop="eff_quota" label="有效名额" width="85" />
+            <el-table-column prop="admitted" label="录取" width="70" />
+            <el-table-column prop="transfer_out" label="转出" width="70" />
+            <el-table-column prop="remain" label="账面余" width="75" />
+            <el-table-column prop="actual_remain" label="实际余" width="75" />
+            <el-table-column label="最低分" width="80">
               <template #default="{ row }">{{ displayScore(row.min_score) }}</template>
             </el-table-column>
-            <el-table-column prop="last_student" label="末位考生" width="100" />
-            <el-table-column label="末位分" width="90">
+            <el-table-column prop="last_student" label="末位考生" width="90" />
+            <el-table-column label="末位分" width="80">
               <template #default="{ row }">{{ displayScore(row.last_score) }}</template>
             </el-table-column>
           </el-table>

@@ -40,6 +40,12 @@ def execute(con, run_id: int) -> dict:
     return _batch.execute(con, run_id)
 
 
+def continue_run(con, *, year: int, ver: int, run_code: str, scope: int,
+                 prev_run_id: int, prev_con=None, oper: str = "分批续跑") -> dict:
+    return _batch.continue_run(con, year=year, ver=ver, run_code=run_code, scope=scope,
+                               prev_run_id=prev_run_id, prev_con=prev_con, oper=oper)
+
+
 def rerun(con, orig_run_id: int, run_code: str | None = None) -> dict:
     return _batch.rerun(con, orig_run_id, run_code=run_code)
 

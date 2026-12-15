@@ -15,11 +15,12 @@ CAT_OF_BATCH = {1: "ZZ", 2: "MB", 3: "TK", 4: "TK"}
 
 
 def _params(con, year, ver):
-    r = con.execute("SELECT base_l, base_g1, grad_step FROM sys_version WHERE year=? AND ver=?",
-                    (year, ver)).fetchone()
+    r = con.execute(
+        "SELECT base_l, base_g1, grad_step, ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4"
+        "  FROM sys_version WHERE year=? AND ver=?", (year, ver)).fetchone()
     if r is None:
         raise LookupError(f"找不到数据版本 {year}-V{ver}")
-    return dict(L=r[0], G1=r[1], STEP=r[2])
+    return dict(L=r[0], G1=r[1], STEP=r[2], CTRL={1: r[3], 2: r[4], 3: r[5], 4: r[6]})
 
 
 def _plan_of(con, *, year, ver, batch, school_id, junior_id):
@@ -79,7 +80,14 @@ def judge(con: sqlite3.Connection, run_id: int, student_id: str) -> str:
                               school_id=v["school_id"], junior_id=stu["junior_id"])
                 if pl is None:
                     return "N-05" if batch == 2 else "N-06"
-                if stu["total_score"] < pl["ctrl_line"]:
+                if batch == 1:
+                    q = con.execute(
+                        "SELECT qual_status FROM zz_qualification WHERE student_id=? AND school_id=?",
+                        (student_id, v["school_id"])).fetchone()
+                    if not q or q["qual_status"] != 1:
+                        return "N-03"
+                eff_ctrl = max(p["CTRL"][batch], pl["ctrl_line"])
+                if stu["total_score"] < eff_ctrl:
                     return "N-02"
                 filled = _filled_round(con, pl["plan_id"], run_id)
                 if filled and filled < (batch, my_grad, v["vol_no"]):

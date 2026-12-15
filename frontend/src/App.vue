@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useMetaStore } from './stores/meta'
 
 const route = useRoute()
 const meta = useMetaStore()
+onMounted(() => {
+  void meta.load()
+})
 const active = computed(() => {
   if (route.path.startsWith('/runs')) return '/runs'
   return route.path
