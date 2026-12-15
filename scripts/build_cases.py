@@ -98,6 +98,136 @@ def build() -> None:
     con.close()
 
 
+# 两组对照实验定义：仅调整目标考生志愿，其余考生分数、志愿与计划完全不变
+CONTRAST_CASES = [
+    {
+        "id": "S05_ADJUST",
+        "title": "对照实验 1：S05（715 分）将 B 校调整为第三批第一志愿",
+        "student_id": "S05",
+        "desc": "原志愿三批 v1=A、v2=B、四批 v1=C，在第二梯度因志愿序落后于 S06(710) 而滑档至四批 C 校；调整后三批 v1=B、v2=A、四批 v1=C。",
+        "new_volunteers": [(3, 1, "B"), (3, 2, "A"), (4, 1, "C")],
+        "expect_school": "B",
+        "expect_batch": 3,
+        "expect_vol": 1,
+    },
+    {
+        "id": "S03_RESCUE",
+        "title": "对照实验 2：S03（725 分）增加 B 校作为第三批第二志愿",
+        "student_id": "S03",
+        "desc": "原志愿仅填三批 v1=A，因同轮次不敌 S01(735) 记 N-08 且无保底志愿导致全批落选；调整后三批 v1=A、v2=B，凭借第一梯度(≥720)优先于第二梯度录取 B 校。",
+        "new_volunteers": [(3, 1, "A"), (3, 2, "B")],
+        "expect_school": "B",
+        "expect_batch": 3,
+        "expect_vol": 2,
+    },
+]
+
+
+def _snapshot_state(con: sqlite3.Connection, run_id: int) -> tuple[dict, dict, dict]:
+    admit = {
+        r["student_id"]: dict(r)
+        for r in con.execute(
+            "SELECT a.student_id, s.total_score, a.plan_id, p.school_id, sc.school_name,"
+            " a.batch, a.grad_no, a.vol_no, a.seq_no"
+            " FROM admission a"
+            " JOIN student s ON s.student_id=a.student_id"
+            " JOIN plan p ON p.plan_id=a.plan_id"
+            " JOIN school sc ON sc.school_id=p.school_id"
+            " WHERE a.run_id=?", (run_id,))
+    }
+    reasons = {
+        sid: judge(con, run_id, sid)
+        for sid in STUDENTS if sid not in admit
+    }
+    summary = {
+        (r["school_id"], r["batch"]): dict(r)
+        for r in con.execute(
+            "SELECT school_id, batch, eff_quota, admitted, remain, min_score, last_student, last_score"
+            " FROM v_result_summary ORDER BY school_id, batch")
+    }
+    return admit, reasons, summary
+
+
+def run_contrast_experiment(case: dict) -> dict:
+    """在内存副本上执行一次高分滑档对照实验，返回修改前后的完整比对报告（不改动主案例库）。"""
+    src = sqlite3.connect(DB)
+    mem = sqlite3.connect(":memory:")
+    src.backup(mem)
+    src.close()
+    mem.execute("PRAGMA foreign_keys=ON")
+    mem.row_factory = sqlite3.Row
+    try:
+        # 基准运行
+        for t in ("admission", "bid_log", "transfer_log", "sim_run"):
+            mem.execute(f"DELETE FROM {t}")
+        base_res = run_engine(mem, year=2027, ver=1, run_code=f"BASE-{case['id']}", oper="对照基准")
+        assert base_res["ok"], base_res.get("precheck")
+        before_adm, before_reasons, before_sum = _snapshot_state(mem, base_res["run_id"])
+        before_vols = [(r[0], r[1], r[2]) for r in mem.execute(
+            "SELECT batch, vol_no, school_id FROM volunteer WHERE student_id=? ORDER BY batch, vol_no",
+            (case["student_id"],))]
+
+        # 仅改目标考生志愿后在同库清运行表重跑
+        for t in ("admission", "bid_log", "transfer_log", "sim_run"):
+            mem.execute(f"DELETE FROM {t}")
+        mem.execute("DELETE FROM volunteer WHERE student_id=?", (case["student_id"],))
+        mem.executemany(
+            "INSERT INTO volunteer (student_id, batch, vol_no, school_id, valid_flag) VALUES (?,?,?,?,1)",
+            [(case["student_id"], b, v, s) for b, v, s in case["new_volunteers"]],
+        )
+        exp_res = run_engine(mem, year=2027, ver=1, run_code=f"EXP-{case['id']}", oper=case["title"])
+        assert exp_res["ok"], exp_res.get("precheck")
+        after_adm, after_reasons, after_sum = _snapshot_state(mem, exp_res["run_id"])
+
+        changed = []
+        for sid in sorted(STUDENTS):
+            b, a = before_adm.get(sid), after_adm.get(sid)
+            if (b or {}).get("plan_id") != (a or {}).get("plan_id") or \
+                    (b or {}).get("seq_no") != (a or {}).get("seq_no"):
+                changed.append({
+                    "student_id": sid,
+                    "score": STUDENTS[sid][0],
+                    "before": f"第{b['batch']}批 {b['school_id']} 校（志愿{b['vol_no']}，序{b['seq_no']}）" if b else f"未录取（{before_reasons[sid]}）",
+                    "after": f"第{a['batch']}批 {a['school_id']} 校（志愿{a['vol_no']}，序{a['seq_no']}）" if a else f"未录取（{after_reasons[sid]}）",
+                })
+
+        sum_diff = []
+        for key in sorted(set(before_sum) | set(after_sum)):
+            bs, as_ = before_sum[key], after_sum[key]
+            if (bs["admitted"], bs["min_score"], bs["last_student"], bs["last_score"]) != \
+                    (as_["admitted"], as_["min_score"], as_["last_student"], as_["last_score"]):
+                sum_diff.append({"school_id": key[0], "batch": key[1], "before": bs, "after": as_})
+
+        target_after = after_adm.get(case["student_id"])
+        ok = (
+            target_after is not None
+            and target_after["school_id"] == case["expect_school"]
+            and target_after["batch"] == case["expect_batch"]
+            and target_after["vol_no"] == case["expect_vol"]
+            and all(c["ok"] for c in exp_res["checks"])
+        )
+        return {
+            "case": case,
+            "ok": ok,
+            "before_vols": before_vols,
+            "after_vols": case["new_volunteers"],
+            "before_target": before_adm.get(case["student_id"]),
+            "before_reason": before_reasons.get(case["student_id"]),
+            "after_target": target_after,
+            "after_reason": after_reasons.get(case["student_id"]),
+            "changed_students": changed,
+            "summary_diff": sum_diff,
+            "checks": exp_res["checks"],
+            "total_admitted": exp_res["admitted"],
+        }
+    finally:
+        mem.close()
+
+
+def _fmt_vols(vols: list[tuple[int, int, str]]) -> str:
+    return "、".join(f"第{b}批志愿{v}→{s}校" for b, v, s in vols)
+
+
 def verify() -> dict:
     con = sqlite3.connect(DB)
     con.execute("PRAGMA foreign_keys=ON")
@@ -115,10 +245,10 @@ def verify() -> dict:
         if sid not in admit:
             reasons[sid] = judge(con, res["run_id"], sid)
 
-    lines = ["# 高分滑档案例（E1 / E2 / E3）", "",
-             "数据：`data/case_slide.db`，2 所初中 / 3 所高中 / 20 名考生，"
+    lines = ["# 高分滑档案例与对照实验报告（E1 / E2 / E3）", "",
+             "数据：`data/case_slide.db`，2 所初中 / 3 所高中（A 校 1 名额、B 校 6 名额、C 校 6 名额）/ 20 名考生，"
              "2027-V1，L=600、G1=720、Δ=40。", "",
-             "## 人工预期 vs 系统结果", "",
+             "## 一、基准投档：人工预期 vs 系统结果", "",
              "| 案例 | 考生 | 分数 | 预期 | 系统结果 | 判定 |", "| :-- | :-- | --: | :-- | :-- | :-- |"]
     checks = []
 
@@ -146,20 +276,80 @@ def verify() -> dict:
         add("录取明细", sid, f"计划 {want[0]} 顺序号 {want[1]}",
             f"计划 {got[0]} 顺序号 {got[1]}" if got else "未录取", got == want)
 
-    lines += ["", "## 关键结论", "",
+    lines += ["", "## 二、基准案例关键结论", "",
               "- E2：同一梯度（680—719）内，S06（710，三批志愿 1 报 B）先占名额，"
               "S05（715，三批志愿 2 报 B）在志愿 2 轮次面对已满的 B，记 N-07。",
               "- E1：S05 三批两个志愿都因目标计划在前序轮次已满记 N-07，四批 C 志愿 1 录取。",
               "- E3：S03（725）只填 A 一个志愿，A 仅 1 个名额且被 S01（735）同轮次先占，记 N-08，"
               "四批无保底志愿，全部批次结束仍未录取。", "",
-              f"系统汇总：录取 {res['admitted']} 人 / 计划 {res['totals']['plans']} 条 / "
+              f"基准汇总：录取 {res['admitted']} 人 / 计划 {res['totals']['plans']} 条 / "
               f"有效名额 {res['totals']['eff']} / 余额 {res['totals']['remain']}；"
               f"断言 {sum(1 for c in res['checks'] if c['ok'])}/{len(res['checks'])} PASS。"]
+
+    con.close()
+
+    # ---------- 三、调整志愿前后对照实验（仅修改单个考生志愿，重跑验证） ----------
+    lines += ["", "## 三、调整志愿前后对照实验（系统实测）", "",
+              "以下两组实验均在 `data/case_slide.db` 的独立副本上执行，只修改目标考生的志愿，"
+              "其余 19 名考生成绩、志愿与学校计划完全保持不变。"]
+
+    contrast_results = []
+    for case in CONTRAST_CASES:
+        cr = run_contrast_experiment(case)
+        contrast_results.append(cr)
+        checks.append(cr["ok"])
+        bt = cr["before_target"]
+        at = cr["after_target"]
+        before_desc = (f"第 {bt['batch']} 批 {bt['school_id']} 校（志愿 {bt['vol_no']}，顺序号 {bt['seq_no']}）"
+                       if bt else f"全部批次未录取（主原因 {cr['before_reason']}）")
+        after_desc = (f"第 {at['batch']} 批 {at['school_id']} 校（志愿 {at['vol_no']}，顺序号 {at['seq_no']}，梯度 {at['grad_no']}）"
+                      if at else f"全部批次未录取（主原因 {cr['after_reason']}）")
+        pass_cnt = sum(1 for c in cr["checks"] if c["ok"])
+
+        lines += [
+            "",
+            f"### {case['title']}",
+            "",
+            f"- **实验说明**：{case['desc']}",
+            f"- **修改前志愿**：{_fmt_vols(cr['before_vols'])}",
+            f"- **修改后志愿**：{_fmt_vols(cr['after_vols'])}",
+            f"- **原录取结果**：{before_desc}",
+            f"- **实验新结果**：{after_desc}（判定：**{'PASS' if cr['ok'] else 'FAIL'}**，C1—C5 断言 {pass_cnt}/{len(cr['checks'])} PASS）",
+            "",
+            "#### 受影响考生对照表（共 %d 人发生变化）" % len(cr["changed_students"]),
+            "",
+            "| 考生 | 分数 | 调整前去向 | 调整后去向 |",
+            "| :-- | --: | :-- | :-- |",
+        ]
+        for ch in cr["changed_students"]:
+            lines.append(f"| {ch['student_id']} | {ch['score']} | {ch['before']} | {ch['after']} |")
+
+        if cr["summary_diff"]:
+            lines += [
+                "",
+                "#### 学校 × 批次录取线与末位考生变化",
+                "",
+                "| 学校 | 批次 | 调整前（最低分 / 末位考生） | 调整后（最低分 / 末位考生） |",
+                "| :-- | --: | :-- | :-- |",
+            ]
+            for sd in cr["summary_diff"]:
+                bs, as_ = sd["before"], sd["after"]
+                lines.append(
+                    f"| {sd['school_id']} | 第{sd['batch']}批 | "
+                    f"{bs['min_score']} / {bs['last_student']}({bs['last_score']}) | "
+                    f"{as_['min_score']} / {as_['last_student']}({as_['last_score']}) |"
+                )
+
     (ROOT / "docs" / "滑档案例.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print("\n".join(lines))
-    con.close()
-    return {"ok": all(checks), "admitted": res["admitted"], "checks": len(checks)}
+    return {
+        "ok": all(checks),
+        "admitted": res["admitted"],
+        "checks": len(checks),
+        "contrasts": [{"id": c["case"]["id"], "ok": c["ok"], "changed": len(c["changed_students"])}
+                      for c in contrast_results],
+    }
 
 
 if __name__ == "__main__":

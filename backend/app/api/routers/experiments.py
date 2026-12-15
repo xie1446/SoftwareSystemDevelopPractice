@@ -10,6 +10,16 @@ from ..deps import get_conn
 router = APIRouter(prefix="/experiments", tags=["experiments"])
 
 
+@router.get("/presets")
+def presets():
+    return {"items": experiment_service.list_presets()}
+
+
+@router.post("/presets/{preset_id}", status_code=201)
+def run_preset(preset_id: str):
+    return experiment_service.run_preset(preset_id)
+
+
 @router.post("", status_code=201)
 def create(body: ExperimentIn, con=Depends(get_conn)):
     return experiment_service.run_experiment(
