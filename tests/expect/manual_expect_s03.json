@@ -1,0 +1,61 @@
+{
+  "dataset": "s03_same_score_tie",
+  "params": {
+    "L": 600,
+    "G1": 720,
+    "delta": 40,
+    "grad_cnt": 3,
+    "grad_bands": 4,
+    "ctrl": {
+      "1": 650,
+      "2": 620,
+      "3": 600,
+      "4": 600
+    },
+    "vol_cap": {
+      "1": 1,
+      "2": 3,
+      "3": 6,
+      "4": 6
+    }
+  },
+  "written_at": "2026-12-15T11:25:00+08:00",
+  "written_by": "M3",
+  "source": "人工推演（S03 同分比拼，R-TF-01）：同一二批子计划 H-2-名额分配-C1 仅有 1 个名额，同初中两名考生 T1(700分,同分序号2) 与 T2(700分,同分序号1) 同报第一志愿，按同分序号升序录取 T2，T1 记 N-08",
+  "expected": {
+    "admitted_count": 1,
+    "unrecruited": [
+      {
+        "student_id": "T1",
+        "reason": "N-08"
+      }
+    ],
+    "plans": [
+      {
+        "plan": "H-2-名额分配-C1",
+        "init": 1,
+        "in": 0,
+        "eff": 1,
+        "admitted": 1,
+        "remain": 0,
+        "min_score": 700,
+        "last": {
+          "student_id": "T2",
+          "score": 700,
+          "vol": 1,
+          "seq": 1
+        }
+      }
+    ],
+    "admissions": [
+      {
+        "student_id": "T2",
+        "plan": "H-2-名额分配-C1",
+        "batch": 2,
+        "vol": 1,
+        "seq": 1
+      }
+    ],
+    "transfers": []
+  }
+}

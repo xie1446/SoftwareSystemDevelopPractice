@@ -1,0 +1,4 @@
+student_id,name,junior_id,total_score,tie_no,year,ver
+K01,重复已有考生,C1,701,1,2027,1
+S11_D1,文件内重复甲,C1,702,1,2027,1
+S11_D1,文件内重复乙,C1,703,1,2027,1

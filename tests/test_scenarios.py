@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""专项小例 S01 / S02 / S04 / S07：每个场景一套最小数据集 + 一份人工预期。
+"""专项小例 S01 / S02 / S03 / S04 / S07：每个场景一套最小数据集 + 一份人工预期。
 
 预期文件在 tests/expect/ 下，格式与 manual_expect_v1.json 完全一致（说明书 5.13），
 对比直接复用 scripts/compare_expect.py 的 compare()，命令行与 CI 同一口径。
@@ -106,6 +106,35 @@ def test_s02_volunteer_before_score(empty_db):
     assert res["admitted"] == 1
 
 
+# ---------------------------------------------------------------- S03 同分比拼
+def test_s03_same_score_tie_breaker(empty_db):
+    """同一子计划内两名考生同分（700 分）竞争最后 1 个名额：同分序号较小者录取，较大者记 N-08。
+
+    特意令学号更小的 T1 持较大同分序号（tie_no=2），学号更大的 T2 持较小同分序号（tie_no=1），
+    确保验证的是同分序号排序而非学号或插入顺序。
+    """
+    db = _build(
+        empty_db,
+        schools=[("H", "甲高中", "H", "越秀", 3, 0, 1),
+                 ("C1", "第一初中", "J", "越秀", None, 0, None)],
+        students=[("T1", "同分甲（序号2）", "C1", 700, 2),
+                  ("T2", "同分乙（序号1）", "C1", 700, 1)],
+        volunteers=[("T1", 2, 1, "H"), ("T2", 2, 1, "H")],
+        plans=[("H", 2, "MB", "C1", 1, 620)],
+    )
+    res = _run_and_compare(db, "S03-RUN", "manual_expect_s03.json", expect_rounds=1)
+    assert res["admitted"] == 1
+
+    con = _connect(db)
+    try:
+        logs = con.execute(
+            "SELECT student_id, action, reason_code FROM bid_log"
+            " WHERE run_id=? ORDER BY log_id", (res["run_id"],)).fetchall()
+    finally:
+        con.close()
+    assert logs == [("T2", "ADMIT", None), ("T1", "REJECT", "N-08")], f"投档日志不符：{logs}"
+
+
 # ---------------------------------------------------------------- S04 边界分数
 def test_s04_boundary_scores(empty_db):
     """G1、各梯度线、L 的线上线下一分：线上进对应档并被录取，599 低于 L 不进池。"""
@@ -153,7 +182,8 @@ def test_s07_quota_isolation(empty_db):
 
 # ---------------------------------------------------------------- 预期文件体检
 @pytest.mark.parametrize("name", ["manual_expect_s01.json", "manual_expect_s02.json",
-                                  "manual_expect_s04.json", "manual_expect_s07.json"])
+                                  "manual_expect_s03.json", "manual_expect_s04.json",
+                                  "manual_expect_s07.json"])
 def test_scenario_expect_self_check(name):
     """预期文件自身自洽：计划录取数之和 = 明细条数 = 总人数，有效 = 初始 + 转入。"""
     exp = json.loads((EXPECT_DIR / name).read_text(encoding="utf-8"))["expected"]

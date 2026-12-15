@@ -48,3 +48,40 @@ def test_import_volunteer_warning_kept(client):
 def test_import_unknown_kind(client):
     r = client.post("/api/imports/teachers", files={"file": ("x.csv", b"a\n1\n", "text/csv")})
     assert r.status_code == 400 and r.json()["code"] == "E-IMP-KIND"
+
+
+def test_s11_api_dirty_students_all_blocked(client):
+    """S11 接口级验证：重复考生、分数 900、重复同分序号全部阻塞（422）且不入库。"""
+    before = client.get("/api/students?year=2027&ver=1&size=200").json()["total"]
+    body = _csv(
+        ["student_id", "name", "junior_id", "total_score", "tie_no", "year", "ver"],
+        [
+            ["S11_A0", "正常行", "C1", 661, 1, 2027, 1],
+            ["K01", "重复考生", "C1", 662, 1, 2027, 1],
+            ["S11_A1", "分数900", "C1", 900, 1, 2027, 1],
+            ["S11_A2", "重复同分序号", "C2", 661, 1, 2027, 1],
+        ],
+    )
+    r = client.post("/api/imports/student", files={"file": ("s11_dirty.csv", body, "text/csv")})
+    assert r.status_code == 422
+    d = r.json()
+    assert d["code"] == "E-IMP-BLOCK"
+    rep = d["detail"]["report"]
+    assert rep["imported"] == 0
+    assert [(e["row"], e["field"]) for e in rep["blocking"]] == [
+        (3, "student_id"),
+        (4, "total_score"),
+        (5, "total_score/tie_no"),
+    ]
+    assert client.get("/api/students?year=2027&ver=1&size=200").json()["total"] == before
+
+
+def test_s11_api_dirty_vol_no_7_blocked(client):
+    """S11 接口级验证：志愿序号 7 越界必须 422 阻塞拒绝。"""
+    body = _csv(["student_id", "batch", "vol_no", "school_id"], [["K16", 3, 7, "H1"]])
+    r = client.post("/api/imports/volunteer", files={"file": ("s11_vol7.csv", body, "text/csv")})
+    assert r.status_code == 422
+    rep = r.json()["detail"]["report"]
+    assert rep["blocking"][0]["row"] == 2
+    assert rep["blocking"][0]["field"] == "vol_no"
+    assert rep["blocking"][0]["value"] == 7
