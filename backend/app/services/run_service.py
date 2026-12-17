@@ -181,8 +181,9 @@ def result(con, run_id: int) -> dict:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
         details = repo.details(rcon, run_id)
         unadm = repo.unadmitted(rcon, run_id)
+        reason_codes = engine.judge_many(rcon, run_id, [u["student_id"] for u in unadm])
         for u in unadm:
-            u["reason_code"] = engine.judge(rcon, run_id, u["student_id"])
+            u["reason_code"] = reason_codes[u["student_id"]]
         summary = repo.summary(rcon)
         totals = repo.totals(rcon)
         qsum = repo.quota_summary(rcon)

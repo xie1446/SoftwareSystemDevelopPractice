@@ -93,3 +93,8 @@ class GenerateIn(BaseModel):
     juniors: int = Field(30, ge=1, le=500)
     year: int = 2027
     ver: int = 1
+
+
+class UseDbIn(BaseModel):
+    # 只允许 data/ 下的生成库文件名（service 再做白名单与路径校验）
+    file: str = Field(..., min_length=1, max_length=120)

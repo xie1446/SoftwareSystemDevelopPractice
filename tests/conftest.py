@@ -2,9 +2,12 @@
 """pytest 公共夹具：造两种库——空库（跑金标准小例）与小数据集库（跑主推演）。"""
 from __future__ import annotations
 
+import contextlib
+import io
 import pathlib
 import shutil
 import sqlite3
+import subprocess
 import sys
 
 import pytest
@@ -14,13 +17,32 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SCHEMA = ROOT / "sql" / "schema.sql"
-SMALL_DB = ROOT / "data" / "zk_sim.db"
 
 
 def _connect(path: pathlib.Path) -> sqlite3.Connection:
     con = sqlite3.connect(path)
     con.execute("PRAGMA foreign_keys = ON")
     return con
+
+
+@pytest.fixture(scope="session")
+def sample_db_source(tmp_path_factory) -> pathlib.Path:
+    """用建库 + 灌数脚本现场生成 16 人样例库，不依赖当前运行库 data/zk_sim.db 的内容。"""
+    from scripts import seed as seed_script
+
+    dst = tmp_path_factory.mktemp("sample_src") / "zk_sample.db"
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "init_db.py"), "--db", str(dst)],
+                       cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert p.returncode == 0, p.stdout + p.stderr
+    old = seed_script.DB_PATH
+    seed_script.DB_PATH = dst
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = seed_script.main()
+    finally:
+        seed_script.DB_PATH = old
+    assert rc == 0
+    return dst
 
 
 @pytest.fixture
@@ -37,12 +59,10 @@ def empty_db(tmp_path) -> pathlib.Path:
 
 
 @pytest.fixture
-def small_db(tmp_path) -> pathlib.Path:
-    """复制小数据集库，并清空四张运行结果表，保证每次测试从干净状态起跑。"""
-    if not SMALL_DB.exists():
-        pytest.skip("缺少 data/zk_sim.db，先跑 scripts/init_db.py 与 scripts/seed.py")
+def small_db(tmp_path, sample_db_source) -> pathlib.Path:
+    """复制固定的 16 人样例库，并清空四张运行结果表，保证每次测试从干净状态起跑。"""
     db = tmp_path / "small.db"
-    shutil.copyfile(SMALL_DB, db)
+    shutil.copyfile(sample_db_source, db)
     con = _connect(db)
     try:
         for t in ("admission", "bid_log", "transfer_log", "sim_run"):

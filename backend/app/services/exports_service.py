@@ -73,8 +73,11 @@ def stream(con, run_id: int, kind: str):
         else:  # reasons
             cols = ["student_id", "student_name", "junior_id", "total_score", "tie_no", "reason_code", "reason_title"]
             yield _line_header(w, buf, cols)
-            for r in run_repo.unadmitted(rcon, run_id):
-                code = stats_service.engine.judge(rcon, run_id, r["student_id"])
+            unadm = run_repo.unadmitted(rcon, run_id)
+            codes = stats_service.engine.judge_many(
+                rcon, run_id, [r["student_id"] for r in unadm])
+            for r in unadm:
+                code = codes[r["student_id"]]
                 w.writerow([r["student_id"], r["student_name"], r["junior_id"],
                             r["total_score"], r["tie_no"], code,
                             stats_service.REASON_TITLE.get(code, code)])

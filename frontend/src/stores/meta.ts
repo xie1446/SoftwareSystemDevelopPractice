@@ -21,6 +21,11 @@ export const useMetaStore = defineStore('meta', {
       this.current = d.items[0] ?? null
       this.loaded = true
     },
+    async reload() {
+      // 运行库被切换（data/use）后强制重新拉取版本参数，避免沿用旧缓存
+      this.loaded = false
+      await this.load()
+    },
     select(year: number, ver: number) {
       this.current = this.versions.find((v) => v.year === year && v.ver === ver) ?? this.current
     }

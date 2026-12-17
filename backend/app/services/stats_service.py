@@ -19,10 +19,11 @@ REASON_TITLE = {
 
 def _reason_distribution_on(rcon, run_id: int) -> list[dict]:
     rows = repo.reason_counts(rcon, run_id)
+    codes = engine.judge_many(rcon, run_id, [r["student_id"] for r in rows])
     counter = Counter()
     samples = {}
     for r in rows:
-        code = engine.judge(rcon, run_id, r["student_id"])
+        code = codes[r["student_id"]]
         counter[code] += 1
         samples.setdefault(code, []).append(
             {"student_id": r["student_id"], "total_score": r["total_score"]})

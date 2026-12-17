@@ -67,5 +67,15 @@ def judge(con, run_id: int, student_id: str) -> str:
     return _reason.judge(con, run_id, student_id)
 
 
+def judge_many(con, run_id: int, student_ids) -> dict:
+    """批量原因码判定（与 judge 同一套规则；大库统计/导出用）。"""
+    return _reason.judge_many(con, run_id, student_ids)
+
+
 def grad_of(score: int, base_l: int, base_g1: int, step: int) -> int | None:
     return _grad_of(score, base_l, base_g1, step)
+
+
+def data_hash(con, *, year: int, ver: int) -> str:
+    """版本数据哈希（与 P-12 同一口径），供生成库切换后补写 sys_version.data_hash。"""
+    return _precheck.data_hash(con, year, ver)

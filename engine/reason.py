@@ -102,3 +102,137 @@ def explain(con, run_id):
     """给所有人算一遍：{student_id: 原因码}，供导出和对账用。"""
     ids = [r[0] for r in con.execute("SELECT student_id FROM student ORDER BY student_id")]
     return {sid: judge(con, run_id, sid) for sid in ids}
+
+
+# ---------------------------------------------------------------- 批量判定（同一套规则）
+def _plan_ctx(ctx, batch, school_id, junior_id):
+    """与 _plan_of 同口径：从预载的 plan 字典里解析计划 → (plan_id, ctrl_line)。"""
+    if batch == 2:
+        return ctx["plans2"].get((school_id, junior_id))
+    return ctx["plans"].get((batch, school_id, CAT_OF_BATCH[batch]))
+
+
+def _judge_ctx(ctx, student_id) -> str:
+    """judge() 的内存上下文版本：判定顺序与返回码与 judge 完全一致。"""
+    if student_id in ctx["admitted"]:
+        return "N-09"
+    stu = ctx["students"].get(student_id)
+    if stu is None:
+        raise LookupError(f"考生 {student_id} 不存在")
+    junior_id, score = stu
+    p = ctx["params"]
+    if score < p["L"]:
+        return "N-01"
+
+    fallback = None
+    my_grad = grad_of(score, p["L"], p["G1"], p["STEP"])
+    stu_vols = ctx["vols"].get(student_id)
+    for batch in (1, 2, 3, 4):
+        vols = stu_vols.get(batch) if stu_vols else None
+        if not vols:
+            fallback = fallback or "N-04"
+            continue
+        for vol_no, school_id in vols:
+            pl = _plan_ctx(ctx, batch, school_id, junior_id)
+            if pl is None:
+                return "N-05" if batch == 2 else "N-06"
+            if batch == 1 and (student_id, school_id) not in ctx["zz"]:
+                return "N-03"
+            eff_ctrl = max(p["CTRL"][batch], pl[1])
+            if score < eff_ctrl:
+                return "N-02"
+            filled = ctx["filled"].get(pl[0])
+            if filled and filled < (batch, my_grad, vol_no):
+                return "N-07"
+            return "N-08"
+    return fallback or "N-10"
+
+
+def judge_many(con, run_id: int, student_ids) -> dict:
+    """批量判定原因码：{student_id: code}。
+
+    大库统计（15 万考生、3.5 万未录取）时，逐个调用 judge() 的瓶颈在 _filled_round：
+    它按 (run_id, plan_id) 查 bid_log 却只能走到 (run_id) 前缀索引，每次扫全轮日志。
+    这里一次预载：录取集合、各计划首次满额的 (batch, grad, vol)、计划字典、自招资格、
+    学生与有效志愿，再走与 judge() 相同的判定顺序，结果与逐个 judge() 逐人一致。
+    """
+    ids = list(student_ids)
+    if not ids:
+        return {}
+    old_factory = con.row_factory
+    con.row_factory = None          # 批量取数用元组，省掉 20 多万次 Row 包装
+    try:
+        run = con.execute("SELECT year, ver FROM sim_run WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            raise LookupError(f"运行 {run_id} 不存在")
+        year, ver = run[0], run[1]
+        admitted = set()
+        for (sid,) in con.execute("SELECT student_id FROM admission WHERE run_id=?", (run_id,)):
+            admitted.add(sid)
+        filled = {}
+        for plan_id, batch, grad_no, vol_no in con.execute(
+                "SELECT b.plan_id, b.batch, b.grad_no, b.vol_no"
+                "  FROM bid_log b"
+                "  JOIN (SELECT plan_id, MIN(log_id) AS m FROM bid_log"
+                "         WHERE run_id=? AND quota_after=0 GROUP BY plan_id) x"
+                "    ON b.log_id=x.m", (run_id,)):
+            filled[plan_id] = (batch, grad_no, vol_no)
+        plans2 = {}
+        plans = {}
+        for plan_id, batch, school_id, category, junior_id, ctrl_line, parent_id in con.execute(
+                "SELECT plan_id, batch, school_id, category, junior_id, ctrl_line, parent_id"
+                "  FROM plan WHERE year=? AND ver=? AND status=1 ORDER BY plan_id", (year, ver)):
+            if batch == 2:
+                key = (school_id, junior_id)
+                if key not in plans2:
+                    plans2[key] = (plan_id, ctrl_line)
+            elif parent_id is None:
+                key = (batch, school_id, category)
+                if key not in plans:
+                    plans[key] = (plan_id, ctrl_line)
+        zz = set()
+        for sid, school_id in con.execute(
+                "SELECT student_id, school_id FROM zz_qualification WHERE qual_status=1"):
+            zz.add((sid, school_id))
+
+        students = {}
+        vols_map = {}
+        pending = [sid for sid in ids if sid not in admitted]
+        for i in range(0, len(pending), 500):
+            chunk = pending[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            for sid, junior_id, score in con.execute(
+                    f"SELECT student_id, junior_id, total_score FROM student"
+                    f" WHERE student_id IN ({marks})", chunk):
+                students[sid] = (junior_id, score)
+            last_sid = None
+            bmap = None
+            last_batch = None
+            lst = None
+            for sid, batch, vol_no, school_id in con.execute(
+                    f"SELECT student_id, batch, vol_no, school_id FROM volunteer"
+                    f" WHERE valid_flag=1 AND student_id IN ({marks})"
+                    f" ORDER BY student_id, batch, vol_no", chunk):
+                if sid != last_sid:
+                    bmap = {}
+                    vols_map[sid] = bmap
+                    last_sid = sid
+                    last_batch = None
+                if batch != last_batch:
+                    lst = []
+                    bmap[batch] = lst
+                    last_batch = batch
+                lst.append((vol_no, school_id))
+    finally:
+        con.row_factory = old_factory
+    ctx = {
+        "params": _params(con, year, ver),
+        "admitted": admitted,
+        "students": students,
+        "vols": vols_map,
+        "zz": zz,
+        "filled": filled,
+        "plans2": plans2,
+        "plans": plans,
+    }
+    return {sid: _judge_ctx(ctx, sid) for sid in ids}

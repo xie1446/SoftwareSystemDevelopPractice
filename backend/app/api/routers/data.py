@@ -10,7 +10,8 @@ from fastapi import APIRouter, Depends
 
 from ...core.config import ROOT
 from ...core.errors import AppError
-from ...schemas.requests import GenerateIn
+from ...schemas.requests import GenerateIn, UseDbIn
+from ...services import data_admin_service
 from ..deps import get_conn
 
 router = APIRouter(prefix="/data", tags=["data"])
@@ -31,3 +32,15 @@ def generate(body: GenerateIn, con=Depends(get_conn)):
     if not data.get("ok"):
         raise AppError("E-CONFLICT", data.get("msg", "生成失败"), 409)
     return data
+
+
+@router.get("/generated")
+def generated(con=Depends(get_conn)):
+    """列出 data/ 下可切换为运行库的生成库（zk_gen_<seed>_<students>.db、zk_big.db）。"""
+    return {"items": data_admin_service.list_generated(con)}
+
+
+@router.post("/use")
+def use_generated(body: UseDbIn, con=Depends(get_conn)):
+    """把指定生成库切换为当前运行库（先整库备份当前运行库，再原位覆盖并归档旧快照）。"""
+    return data_admin_service.use_generated(con, body.file)

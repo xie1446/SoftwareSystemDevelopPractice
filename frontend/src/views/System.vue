@@ -4,7 +4,34 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { exportUrl, get, post } from '../api/http'
 import { useAsync } from '../composables/useAsync'
 import PageState from '../components/PageState.vue'
+import { useMetaStore } from '../stores/meta'
 import type { Page, RunRow, Version } from '../types'
+
+interface GeneratedItem {
+  file: string
+  size: number
+  modified_at: string
+  year?: number | null
+  ver?: number | null
+  seed?: number | null
+  students?: number | null
+  scale_cfg?: { students?: number; high?: number; juniors?: number } | null
+  base_l?: number | null
+  base_g1?: number | null
+  grad_step?: number | null
+  grad_cnt?: number | null
+}
+
+interface SwitchResult {
+  ok: boolean
+  file: string
+  backup: string
+  snapshots_archived?: string | null
+  hash_filled?: boolean
+  tip: string
+}
+
+const meta = useMetaStore()
 
 const versions = useAsync(async () => {
   const d = await get<{ items: Version[] }>('/meta/versions')
@@ -22,6 +49,53 @@ const backupName = ref<string | null>(null)
 const generating = ref(false)
 const genForm = reactive({ seed: 20261214, students: 2000, high_schools: 20, juniors: 30 })
 const genResult = ref<Record<string, unknown> | null>(null)
+
+const generated = useAsync(async () => {
+  const d = await get<{ items: GeneratedItem[] }>('/data/generated')
+  return d.items
+})
+const usingFile = ref<string | null>(null)
+const switchInfo = ref<SwitchResult | null>(null)
+
+function sizeText(n: number) {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(n / 1024))} KB`
+}
+
+function scaleText(row: GeneratedItem) {
+  const s = row.scale_cfg
+  const students = s?.students ?? row.students
+  const parts: string[] = []
+  if (students != null) parts.push(`${students} 考生`)
+  if (s?.high != null) parts.push(`${s.high} 高中`)
+  if (s?.juniors != null) parts.push(`${s.juniors} 初中`)
+  if (row.seed != null) parts.push(`seed ${row.seed}`)
+  return parts.join(' / ') || '—'
+}
+
+async function useGenerated(file: string) {
+  try {
+    await ElMessageBox.confirm(
+      `将先把当前运行库整库备份到 data/backup/（zk_sim_switch_*.db，保留最近 5 份），再用 ${file} 覆盖运行库 data/zk_sim.db；当前运行记录与历史快照会归档到备份目录。是否继续？`,
+      '设为当前运行库',
+      { type: 'warning', confirmButtonText: '切换', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  usingFile.value = file
+  try {
+    const r = await post<SwitchResult>('/data/use', { file })
+    switchInfo.value = r
+    ElMessage.success(`已切换运行库为 ${file}，原运行库已备份：${r.backup}`)
+    await meta.reload()
+    await Promise.all([versions.run(), runs.run(), generated.run()])
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    usingFile.value = null
+  }
+}
 
 async function rerun(id: number) {
   try {
@@ -66,7 +140,8 @@ async function generate() {
   generating.value = true
   try {
     genResult.value = await post<Record<string, unknown>>('/data/generate', { ...genForm })
-    ElMessage.success('生成完成（独立库）')
+    ElMessage.success('生成完成（独立库，可在下方“生成库”列表里设为运行库）')
+    await generated.run()
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -85,6 +160,7 @@ function openExport(kind: string) {
 onMounted(() => {
   void versions.run()
   void runs.run()
+  void generated.run()
 })
 </script>
 
@@ -166,6 +242,46 @@ onMounted(() => {
       </div>
       <p class="muted">15 万规模请用命令行：python scripts/gen_bigdata.py --students 150000 --force</p>
       <pre v-if="genResult" class="mono">{{ JSON.stringify(genResult, null, 2) }}</pre>
+    </div>
+
+    <div class="section">
+      <h3 class="section-title">生成库：设为当前运行库</h3>
+      <p class="muted">
+        生成器产出的是独立库（data/zk_gen_*.db、data/zk_big.db），不会自动影响运行库。
+        点「设为运行库」会先把当前运行库整库备份到 data/backup/（zk_sim_switch_*.db，保留最近 5 份），
+        再原位覆盖 data/zk_sim.db，并把旧运行快照归档到备份目录，避免新旧库的 run_id 串号。
+      </p>
+      <el-alert v-if="switchInfo" type="success" :closable="false" show-icon
+        :title="`已切换为 ${switchInfo.file}；原运行库备份 ${switchInfo.backup}${switchInfo.snapshots_archived ? '；旧快照归档 ' + switchInfo.snapshots_archived : ''}。${switchInfo.tip}`" />
+      <PageState :loading="generated.loading.value" :error="generated.error.value"
+        :empty="!generated.data.value?.length">
+        <el-table :data="generated.data.value ?? []" size="small">
+          <el-table-column prop="file" label="文件" min-width="220" />
+          <el-table-column label="版本" width="105">
+            <template #default="{ row }">{{ row.year ? `${row.year}-V${row.ver}` : '—' }}</template>
+          </el-table-column>
+          <el-table-column label="参数" width="205">
+            <template #default="{ row }">
+              {{ row.base_l != null ? `L${row.base_l} / G1 ${row.base_g1} / Δ${row.grad_step} / K${row.grad_cnt}` : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="规模" min-width="200">
+            <template #default="{ row }">{{ scaleText(row) }}</template>
+          </el-table-column>
+          <el-table-column label="大小" width="90">
+            <template #default="{ row }">{{ sizeText(row.size) }}</template>
+          </el-table-column>
+          <el-table-column prop="modified_at" label="修改时间" width="165" />
+          <el-table-column label="操作" width="120" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" :loading="usingFile === row.file"
+                :disabled="!!usingFile && usingFile !== row.file" @click="useGenerated(row.file)">
+                设为运行库
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </PageState>
     </div>
   </div>
 </template>

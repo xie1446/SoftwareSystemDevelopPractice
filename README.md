@@ -3,7 +3,7 @@
 《软件系统开发实践》课程设计。用四个批次、一条「梯度 → 志愿序号 → 分数」优先链和一次名额结转，
 模拟广州市公办普通高中的录取过程，并把任务书要求的五条系统约束 C1—C5 写成每次运行后自动执行的断言。
 
-**当前进度：阶段三（实现与集成）已完成并验收**。后端 39 个 `/api` 接口、Vue 3 前端 9 个页面（支持按批连续投档、历史快照回看、双口径名额统计与内置 S05/S03 滑档对照实验）、74 条自动化测试（含 S03/S11 专项）、Docker Compose 编排与 15 万规模压测均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md` 与 `docs/验收记录.md`。
+**当前进度：阶段三（实现与集成）已完成并验收**。后端 39 个 `/api` 接口、Vue 3 前端 9 个页面（支持按批连续投档、历史快照回看、双口径名额统计与内置 S05/S03 滑档对照实验）、81 条自动化测试（含 S03/S11 专项、生成库切换、批量原因码一致性）、Docker Compose 编排与 15 万规模压测均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md` 与 `docs/验收记录.md`。
 
 - 规则来源：阶段一《需求与计划阶段说明书》第 3 章 72 条规则（编号 PL / GR / ZZ / TD / TF / JZ / TJ / YX / JY）
 - 技术基线：Python 3.12 + SQLite 3.40+（见阶段一表27）。Python 只负责轮次调度与判分，
@@ -67,7 +67,7 @@ docker compose up --build   # 前端 http://localhost:8080
 后端与全量测试：
 
 ```powershell
-& ".venv\Scripts\python.exe" -m pytest -q tests backend\tests   # 74 passed
+& ".venv\Scripts\python.exe" -m pytest -q tests backend\tests   # 81 passed
 ```
 
 大数据、脏数据导入与滑档对照实验：

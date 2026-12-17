@@ -1,0 +1,31 @@
+# -*- coding: utf-8 -*-
+"""批量原因码 judge_many 与逐人 judge 的一致性（15 万库统计/导出提速后的回归保护）。"""
+import sqlite3
+
+from conftest import run_once
+from app import engine_adapter as engine
+
+
+def test_judge_many_matches_judge_for_all_students(client, db_path):
+    r = run_once(client)
+    assert r.status_code == 201
+    con = sqlite3.connect(db_path)
+    try:
+        con.row_factory = sqlite3.Row
+        run_id = con.execute("SELECT MAX(run_id) FROM sim_run").fetchone()[0]
+        ids = [x[0] for x in con.execute("SELECT student_id FROM student ORDER BY student_id")]
+        many = engine.judge_many(con, run_id, ids)
+        one = {sid: engine.judge(con, run_id, sid) for sid in ids}
+        assert engine.judge_many(con, run_id, []) == {}
+    finally:
+        con.close()
+    assert many == one
+    assert many["K16"] == "N-01" and many["K01"] == "N-09"
+
+
+def test_stats_reasons_use_batch_path_and_keep_values(client):
+    rid = run_once(client).json()["run_id"]
+    ov = client.get("/api/stats/overview", params={"run_id": rid}).json()
+    rs = client.get("/api/stats/reasons", params={"run_id": rid}).json()["items"]
+    assert ov["reasons"] == rs
+    assert rs[0]["code"] == "N-01" and rs[0]["count"] == 1
