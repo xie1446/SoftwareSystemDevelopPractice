@@ -218,3 +218,28 @@ def use_generated(con, file: str) -> dict:
         },
         "tip": "运行库已切换，刷新页面即可看到新数据；如仍显示旧数据，请重启后端进程。",
     }
+
+
+def delete_generated(con, file: str) -> dict:
+    """删除 data/ 下的一份生成库（只删白名单生成库文件，运行库与保留库绝不可删）。"""
+    main_db = _main_db_path(con)
+    path = _resolve_generated(main_db, file)
+    if path.resolve() == main_db.resolve():
+        raise AppError("E-VAL-001", "不能删除当前运行库", 422)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        raise AppError("E-NOT-FOUND", f"生成库 {path.name} 不存在", 404)
+    except PermissionError as e:
+        raise AppError("E-DB-LOCKED", f"生成库 {path.name} 正被占用，无法删除：{e}", 409)
+    except OSError as e:
+        raise AppError("E-DB-LOCKED", f"删除生成库 {path.name} 失败：{e}", 409)
+    # SQLite 边车文件（正常生成库为 journal_mode=OFF，通常不存在；存在则一并清掉）
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(str(path) + suffix)
+        try:
+            if sidecar.is_file():
+                sidecar.unlink()
+        except OSError:
+            pass
+    return {"ok": True, "file": path.name}

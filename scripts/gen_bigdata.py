@@ -43,7 +43,11 @@ def build(out: pathlib.Path, n_stu: int, n_high: int, n_jun: int, seed: int) -> 
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA.read_text(encoding="utf-8"))
 
-    L, G1, STEP, K = 500, 650, 40, 4
+    # 梯度档：>=G1 为第 1 档，向下每 STEP 分一档，共 K+1 档。
+    # admission.ck_adm_grad 限定 grad_no 在 1..4，所以 K+1 不能超过 4；
+    # 且 K 必须等于 ceil((G1-L)/STEP)，最后一档下界才能正好落到 L（满足梯度规则 R-GR-02）。
+    L, G1, STEP, K = 500, 620, 40, 3
+    assert K == -(-(G1 - L) // STEP) and K + 1 <= 4, "生成参数超出梯度规则或 admission.ck_adm_grad 范围"
     con.execute(
         "INSERT INTO sys_version (year, ver, base_l, base_g1, grad_step, grad_cnt,"
         " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, zz_rate, p2_rate, seed, scale_cfg, status, remark)"

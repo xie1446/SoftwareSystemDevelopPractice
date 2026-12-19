@@ -105,3 +105,22 @@ def test_use_blocks_when_run_running(client, db_path):
     assert r.json()["code"] == "E-RUN-BUSY"
     # 未切换：运行库仍是原参数
     assert client.get("/api/meta/versions").json()["items"][0]["base_l"] == 600
+
+
+def test_delete_generated_only_removes_whitelisted_candidate(client, db_path):
+    gen = _make_gen(db_path, "zk_gen_777_88.db")
+    r = client.delete("/api/data/generated", params={"file": gen.name})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "file": gen.name}
+    assert not gen.exists()
+    assert client.get("/api/data/generated").json()["items"] == []
+
+    r = client.delete("/api/data/generated", params={"file": gen.name})
+    assert r.status_code == 404 and r.json()["code"] == "E-NOT-FOUND"
+
+    for bad in ("zk_sim.db", "case_slide.db", "../zk_sim.db", "a/b.db", "zk_gen_1.db", ""):
+        r = client.delete("/api/data/generated", params={"file": bad})
+        assert r.status_code == 422 and r.json()["code"] == "E-VAL-001", (bad, r.status_code, r.text)
+    # 主库与保留库不受影响
+    assert db_path.exists()
+    assert client.get("/api/meta/versions").status_code == 200

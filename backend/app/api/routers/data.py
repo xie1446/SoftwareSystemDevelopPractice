@@ -44,3 +44,9 @@ def generated(con=Depends(get_conn)):
 def use_generated(body: UseDbIn, con=Depends(get_conn)):
     """把指定生成库切换为当前运行库（先整库备份当前运行库，再原位覆盖并归档旧快照）。"""
     return data_admin_service.use_generated(con, body.file)
+
+
+@router.delete("/generated")
+def delete_generated(file: str, con=Depends(get_conn)):
+    """删除 data/ 下的生成库文件（仅限白名单生成库名，绝不影响当前运行库）。"""
+    return data_admin_service.delete_generated(con, file)

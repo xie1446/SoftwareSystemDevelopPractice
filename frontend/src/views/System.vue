@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { exportUrl, get, post } from '../api/http'
+import { del, exportUrl, get, post } from '../api/http'
 import { useAsync } from '../composables/useAsync'
 import PageState from '../components/PageState.vue'
 import { useMetaStore } from '../stores/meta'
@@ -55,6 +55,7 @@ const generated = useAsync(async () => {
   return d.items
 })
 const usingFile = ref<string | null>(null)
+const deletingFile = ref<string | null>(null)
 const switchInfo = ref<SwitchResult | null>(null)
 
 function sizeText(n: number) {
@@ -94,6 +95,29 @@ async function useGenerated(file: string) {
     ElMessage.error((e as Error).message)
   } finally {
     usingFile.value = null
+  }
+}
+
+async function deleteGenerated(row: GeneratedItem) {
+  try {
+    await ElMessageBox.confirm(
+      `将永久删除生成库文件 ${row.file}（${sizeText(row.size)}），删除后无法恢复；只删除 data/ 下的生成库文件，不影响当前运行库 data/zk_sim.db。是否继续？`,
+      '删除生成库',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  deletingFile.value = row.file
+  try {
+    await del<{ ok: boolean; file: string }>(`/data/generated?file=${encodeURIComponent(row.file)}`)
+    ElMessage.success(`已删除 ${row.file}`)
+    if (switchInfo.value?.file === row.file) switchInfo.value = null
+    await generated.run()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    deletingFile.value = null
   }
 }
 
@@ -272,11 +296,15 @@ onMounted(() => {
             <template #default="{ row }">{{ sizeText(row.size) }}</template>
           </el-table-column>
           <el-table-column prop="modified_at" label="修改时间" width="165" />
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column label="操作" width="190" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" :loading="usingFile === row.file"
-                :disabled="!!usingFile && usingFile !== row.file" @click="useGenerated(row.file)">
+                :disabled="!!deletingFile || (!!usingFile && usingFile !== row.file)" @click="useGenerated(row.file)">
                 设为运行库
+              </el-button>
+              <el-button link type="danger" :loading="deletingFile === row.file"
+                :disabled="!!usingFile || (!!deletingFile && deletingFile !== row.file)" @click="deleteGenerated(row)">
+                删除
               </el-button>
             </template>
           </el-table-column>
