@@ -143,6 +143,25 @@ def use_generated(con, file: str) -> dict:
                 info = repo.validate_candidate(src)
             except sqlite3.Error as e:
                 raise AppError("E-VAL-001", f"生成库校验失败：{e}", 422)
+            # 候选库必须通过同一套 P-01—P-12 预检（至少无阻塞项）才能切换，
+            # 防止旧版生成器产物（如第四批高中带一二批计划）被设为运行库后才发现失败。
+            try:
+                items = engine.precheck(src, year=info["year"], ver=info["ver"])
+            except Exception as e:  # 预检本身异常同样拒绝切换
+                raise AppError("E-VAL-001", f"生成库预检执行失败，拒绝切换：{e}", 422)
+            blocked = [i for i in items if i.get("level") == "阻塞" and not i.get("ok")]
+            if blocked:
+                codes = "、".join(str(i.get("code")) for i in blocked)
+                raise AppError(
+                    "E-VAL-001",
+                    f"生成库预检未通过（阻塞项：{codes}），拒绝切换；请用新版 gen_bigdata.py 重新生成",
+                    422,
+                    {"blocking": [
+                        {"code": i.get("code"), "name": i.get("name"),
+                         "rows": i.get("rows"), "sample": (i.get("sample") or [])[:5]}
+                        for i in blocked
+                    ]},
+                )
         except BaseException:
             if src is not None:
                 src.close()

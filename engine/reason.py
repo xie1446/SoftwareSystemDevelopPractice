@@ -86,7 +86,11 @@ def judge(con: sqlite3.Connection, run_id: int, student_id: str) -> str:
                         (student_id, v["school_id"])).fetchone()
                     if not q or q["qual_status"] != 1:
                         return "N-03"
-                eff_ctrl = max(p["CTRL"][batch], pl["ctrl_line"])
+                # R-PL-07 / R-GR-05：一二批按计划控制线（未设置取 L），三四批仅按 L。
+                if batch in (1, 2):
+                    eff_ctrl = max(p["L"], pl["ctrl_line"] if pl["ctrl_line"] is not None else p["L"])
+                else:
+                    eff_ctrl = p["L"]
                 if stu["total_score"] < eff_ctrl:
                     return "N-02"
                 filled = _filled_round(con, pl["plan_id"], run_id)
@@ -138,7 +142,8 @@ def _judge_ctx(ctx, student_id) -> str:
                 return "N-05" if batch == 2 else "N-06"
             if batch == 1 and (student_id, school_id) not in ctx["zz"]:
                 return "N-03"
-            eff_ctrl = max(p["CTRL"][batch], pl[1])
+            plan_ctrl = pl[1] if pl[1] is not None else p["L"]
+            eff_ctrl = max(p["L"], plan_ctrl) if batch in (1, 2) else p["L"]
             if score < eff_ctrl:
                 return "N-02"
             filled = ctx["filled"].get(pl[0])

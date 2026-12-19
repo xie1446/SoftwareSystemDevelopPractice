@@ -30,7 +30,7 @@ const SCOPE_OPTIONS = [
 ]
 
 const BATCH_STEPS = [
-  { batch: 1, title: '第1批 自招', desc: '按校内考核排名录取，校验 L/批次线/单校线' },
+  { batch: 1, title: '第1批 自招', desc: '按校内考核排名录取，校验 L/计划控制线' },
   { batch: 2, title: '第2批 名额分配', desc: '初中学校隔离投档，结束后一二批余额结转三批' },
   { batch: 3, title: '第3批 统招', desc: '全区梯度投档（含一二批结转名额）' },
   { batch: 4, title: '第4批 统招', desc: '第四批统招梯度投档' }
@@ -38,6 +38,14 @@ const BATCH_STEPS = [
 
 const router = useRouter()
 const meta = useMetaStore()
+
+const defaultCtrlText = computed(() => {
+  const c = meta.current
+  if (!c) return '-'
+  const vals = [c.ctrl_b1, c.ctrl_b2, c.ctrl_b3, c.ctrl_b4]
+  if (vals.every((x) => x === vals[0])) return String(vals[0] ?? '-')
+  return `一${vals[0]} / 二${vals[1]} / 三${vals[2]} / 四${vals[3]}`
+})
 
 const runCode = ref('2027-V1-R01')
 const selectedScope = ref<number>(0)
@@ -86,7 +94,27 @@ const nextSequentialBatch = computed<number | null>(() => {
   return maxB >= 1 && maxB < 4 ? maxB + 1 : null
 })
 
-const progress = ref<{ admitted: number; status: number; status_text: string; last_round: unknown } | null>(null)
+interface ProgressData {
+  admitted: number
+  status: number
+  status_text: string
+  last_round: unknown
+  current_batch?: number | null
+  current_grad?: number | null
+  current_vol?: number | null
+  current_plan_id?: number | null
+  current_action?: string | null
+  current_student_id?: string | null
+  current_quota_before?: number | null
+  current_quota_after?: number | null
+  current_remain?: number | null
+  stage?: string
+  rounds?: number
+  updated_at?: string
+  note?: string
+}
+
+const progress = ref<ProgressData | null>(null)
 const running = ref(false)
 const runError = ref<ApiError | null>(null)
 const result = ref<RunResponse | null>(null)
@@ -130,13 +158,21 @@ function stopPolling() {
 
 async function pollProgress(runId: number) {
   try {
-    const p = await get<{ admitted: number; status: number; status_text: string; last_round: unknown }>(
-      `/runs/${runId}/progress`
-    )
+    const p = await get<ProgressData>(`/runs/${runId}/progress`)
     progress.value = p
     if (p.status !== 1) stopPolling()
   } catch {
     stopPolling()
+  }
+}
+
+async function pollLatestRunning() {
+  try {
+    const d = await get<{ items: RunRow[] }>('/runs', { page: 1, size: 5 })
+    const run = d.items.find((r) => r.status === 1) ?? d.items[0]
+    if (run) await pollProgress(run.run_id)
+  } catch {
+    // 轮询失败不打断用户操作
   }
 }
 
@@ -175,9 +211,8 @@ async function executeRun(options: { scope: number; continueFrom?: number | null
     const p = post<RunResponse>('/runs', payload)
     p.then(() => undefined).catch(() => undefined)
     timer = window.setInterval(() => {
-      const id = result.value?.run_id ?? latest.value?.run_id
-      if (id) void pollProgress(id)
-    }, 2000)
+      void pollLatestRunning()
+    }, 1000)
     const r = await p
     result.value = r
     stopPolling()
@@ -254,13 +289,14 @@ onBeforeUnmount(stopPolling)
           <div class="metric-value">{{ meta.current?.grad_cnt ?? '-' }}</div>
         </div>
         <div class="metric">
-          <div class="metric-label">四批控制线</div>
-          <div class="metric-value small">
-            {{ meta.current?.ctrl_b1 ?? '-' }} / {{ meta.current?.ctrl_b2 ?? '-' }} /
-            {{ meta.current?.ctrl_b3 ?? '-' }} / {{ meta.current?.ctrl_b4 ?? '-' }}
-          </div>
+          <div class="metric-label">默认计划控制线（仅生成，默认=L）</div>
+          <div class="metric-value">{{ defaultCtrlText }}</div>
         </div>
       </div>
+      <p class="muted" style="margin-top: -4px">
+        注意：默认计划控制线仅用于生成计划，默认等于 L，四批一致时只显示一个值，<b>不是各批次录取分数线</b>；
+        实际投档门槛：一、二批取 max(L, 各计划控制线)，三、四批取 L。各计划最低录取分请以统计/结果页为准。
+      </p>
 
       <div class="section">
         <h3 class="section-title">分批连续投档进度</h3>
@@ -314,10 +350,28 @@ onBeforeUnmount(stopPolling)
           </div>
         </el-alert>
 
-        <div v-if="progress" class="toolbar" style="margin-top: 12px">
-          <el-tag>状态：{{ progress.status_text }}</el-tag>
-          <el-tag type="success">已录：{{ progress.admitted }}</el-tag>
-          <span class="muted">批次 / 梯度 / 志愿进度以最近一条日志为准</span>
+        <div v-if="progress" class="progress-panel" style="margin-top: 12px">
+          <div class="toolbar" style="margin-bottom: 6px">
+            <el-tag>状态：{{ progress.status_text }}</el-tag>
+            <el-tag type="success">已录：{{ progress.admitted }}</el-tag>
+            <el-tag v-if="progress.current_batch">当前批次：第 {{ progress.current_batch }} 批</el-tag>
+            <el-tag v-if="progress.current_grad">当前梯度：第 {{ progress.current_grad }} 档</el-tag>
+            <el-tag v-if="progress.current_vol">当前志愿序号：{{ progress.current_vol }}</el-tag>
+            <el-tag v-if="progress.current_plan_id">当前计划：{{ progress.current_plan_id }}</el-tag>
+            <el-tag v-if="progress.current_action">{{ progress.current_action }}</el-tag>
+            <span v-if="progress.updated_at" class="muted">更新于 {{ progress.updated_at }}</span>
+          </div>
+          <div class="muted">
+            当前考生：{{ progress.current_student_id ?? '-' }} ｜
+            投档前余额：{{ progress.current_quota_before ?? '-' }} →
+            投档后余额：{{ progress.current_quota_after ?? '-' }} ｜
+            当前计划剩余：{{ progress.current_remain ?? '-' }} ｜
+            阶段：{{ progress.stage ?? '-' }}
+            <template v-if="progress.note"> ｜ {{ progress.note }}</template>
+          </div>
+          <div v-if="progress.last_round" class="muted mono" style="margin-top: 4px">
+            最近轮次：{{ JSON.stringify(progress.last_round) }}
+          </div>
         </div>
 
         <el-table v-if="result" :data="result.checks" size="small" style="margin-top: 12px">
@@ -342,7 +396,9 @@ onBeforeUnmount(stopPolling)
             <el-table-column prop="rows" label="命中行数" width="100" />
             <el-table-column label="判定" width="90">
               <template #default="{ row }">
-                <el-tag :type="tagType(row.ok)">{{ row.ok ? 'PASS' : 'BLOCK' }}</el-tag>
+                <el-tag v-if="row.ok" type="success">PASS</el-tag>
+                <el-tag v-else-if="row.level === '警告'" type="warning">WARN</el-tag>
+                <el-tag v-else type="danger">BLOCK</el-tag>
               </template>
             </el-table-column>
           </el-table>

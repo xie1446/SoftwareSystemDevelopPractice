@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { exportUrl, get } from '../api/http'
 import { useAsync } from '../composables/useAsync'
@@ -112,12 +112,15 @@ const reasonOption = computed<EChartsOption>(() => {
   }
 })
 
+const exportFmt = ref<'csv' | 'xlsx'>('csv')
+const exportKinds = ['summary', 'details', 'plans', 'students', 'reasons', 'score_distribution', 'inversion']
+
 function displayScore(v: number | null | undefined) {
-  return v === null || v === undefined ? '无' : v
+  return v === null || v === undefined || (v as unknown) === '' ? '无' : v
 }
 
 function openExport(kind: string) {
-  window.open(exportUrl(kind, runId.value), '_blank')
+  window.open(exportUrl(kind, runId.value, exportFmt.value), '_blank')
 }
 
 function loadAll() {
@@ -198,15 +201,31 @@ onMounted(loadAll)
           <div class="row-between">
             <h3 class="section-title">学校 × 批次</h3>
             <div>
-              <el-button v-for="k in ['summary', 'details', 'plans', 'students', 'reasons']" :key="k" size="small"
+              <el-radio-group v-model="exportFmt" size="small" style="margin-right: 8px">
+                <el-radio-button value="csv">CSV</el-radio-button>
+                <el-radio-button value="xlsx">XLSX</el-radio-button>
+              </el-radio-group>
+              <el-button v-for="k in exportKinds" :key="k" size="small"
                 @click="openExport(k)">
                 导出 {{ k }}
               </el-button>
             </div>
           </div>
           <el-table :data="result.data.value.summary" size="small" max-height="360">
-            <el-table-column prop="school_id" label="学校" width="80" />
-            <el-table-column prop="batch" label="批次" width="65" />
+            <el-table-column label="学校" width="90">
+              <template #default="{ row }">
+                <router-link :to="`/schools/${row.school_id}/result?run_id=${runId}&batch=${row.batch}`">
+                  {{ row.school_id }}
+                </router-link>
+              </template>
+            </el-table-column>
+            <el-table-column label="批次" width="75">
+              <template #default="{ row }">
+                <router-link :to="`/schools/${row.school_id}/result?run_id=${runId}&batch=${row.batch}`">
+                  第{{ row.batch }}批
+                </router-link>
+              </template>
+            </el-table-column>
             <el-table-column prop="plan_cnt" label="计划数" width="75" />
             <el-table-column prop="eff_quota" label="有效名额" width="85" />
             <el-table-column prop="admitted" label="录取" width="70" />
@@ -216,10 +235,38 @@ onMounted(loadAll)
             <el-table-column label="最低分" width="80">
               <template #default="{ row }">{{ displayScore(row.min_score) }}</template>
             </el-table-column>
-            <el-table-column prop="last_student" label="末位考生" width="90" />
+            <el-table-column label="末位考生" width="120">
+              <template #default="{ row }">
+                {{ row.last_student === '无' || !row.last_student ? '无' : `${row.last_student}（${row.last_student_id ?? ''}）` }}
+              </template>
+            </el-table-column>
             <el-table-column label="末位分" width="80">
               <template #default="{ row }">{{ displayScore(row.last_score) }}</template>
             </el-table-column>
+          </el-table>
+        </div>
+
+        <div class="section">
+          <h3 class="section-title">计划级统计（可跳转计划名单）</h3>
+          <el-table :data="planStats.data.value ?? []" size="small" max-height="360">
+            <el-table-column label="计划" width="90">
+              <template #default="{ row }">
+                <router-link :to="`/plans/${row.plan_id}?run_id=${runId}`">{{ row.plan_id }}</router-link>
+              </template>
+            </el-table-column>
+            <el-table-column prop="school_id" label="学校" width="75" />
+            <el-table-column prop="batch" label="批次" width="65" />
+            <el-table-column prop="category" label="类别" width="65" />
+            <el-table-column prop="junior_name" label="初中" min-width="110" />
+            <el-table-column prop="eff_quota" label="有效" width="70" />
+            <el-table-column prop="admitted" label="录取" width="70" />
+            <el-table-column prop="remain" label="余额" width="70" />
+            <el-table-column prop="min_score" label="最低分" width="80" />
+            <el-table-column prop="min_score_tie_no" label="最低分同分序号" width="120" />
+            <el-table-column prop="last_student" label="末位考生" width="110" />
+            <el-table-column prop="last_score" label="末位分" width="80" />
+            <el-table-column prop="last_vol_no" label="末位志愿" width="85" />
+            <el-table-column prop="last_tie_no" label="末位同分序号" width="115" />
           </el-table>
         </div>
 
@@ -247,8 +294,18 @@ onMounted(loadAll)
             <el-table-column prop="batch" label="批次" width="70" />
             <el-table-column prop="grad_no" label="梯度" width="70" />
             <el-table-column prop="vol_no" label="志愿" width="70" />
-            <el-table-column prop="plan_id" label="计划" width="70" />
-            <el-table-column prop="school_id" label="学校" width="80" />
+            <el-table-column label="计划" width="80">
+              <template #default="{ row }">
+                <router-link :to="`/plans/${row.plan_id}?run_id=${runId}`">{{ row.plan_id }}</router-link>
+              </template>
+            </el-table-column>
+            <el-table-column label="学校" width="90">
+              <template #default="{ row }">
+                <router-link :to="`/schools/${row.school_id}/result?run_id=${runId}&batch=${row.batch}`">
+                  {{ row.school_id }}
+                </router-link>
+              </template>
+            </el-table-column>
             <el-table-column prop="student_id" label="考生" width="90" />
             <el-table-column prop="student_name" label="姓名" width="100" />
             <el-table-column prop="total_score" label="总分" width="80" />

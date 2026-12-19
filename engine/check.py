@@ -157,11 +157,13 @@ def check_c3(con, run_id) -> Result:
             bad.append(f"{tag} 志愿序号 {d['vol_no']} 超上限")
         if d["total_score"] < d["base_l"]:
             bad.append(f"{tag} {d['total_score']} < L {d['base_l']}")
-        batch_ctrl = d.get(f"ctrl_b{d['batch']}", d["base_l"])
-        if d["total_score"] < batch_ctrl:
-            bad.append(f"{tag} {d['total_score']} < 批次控制线 {batch_ctrl}")
-        if d["total_score"] < d["ctrl_line"]:
-            bad.append(f"{tag} {d['total_score']} < 计划控制线 {d['ctrl_line']}")
+        # R-PL-07 / R-GR-05：一二批按计划控制线（未设置取 L），三四批仅按 L；不再校验隐式批次控制线
+        if d["batch"] in (1, 2):
+            eff_ctrl = max(d["base_l"], d["ctrl_line"] if d["ctrl_line"] is not None else d["base_l"])
+        else:
+            eff_ctrl = d["base_l"]
+        if d["total_score"] < eff_ctrl:
+            bad.append(f"{tag} {d['total_score']} < 有效控制线 {eff_ctrl}")
         if d["batch"] == 2 and d["s_junior"] != d["junior_id"]:
             bad.append(f"{tag} 初中 {d['s_junior']} 不占 {d['junior_id']} 的名额")
         if d["batch"] == 1 and d["qual_status"] != 1:

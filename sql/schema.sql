@@ -29,7 +29,8 @@ CREATE TABLE sys_version (
   created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   published_at TEXT,
   PRIMARY KEY (year, ver),
-  CONSTRAINT ck_ver_line CHECK (base_l < base_g1),
+  CONSTRAINT ck_ver_line CHECK (base_l > 0 AND base_l < base_g1 AND grad_step > 0),
+  CONSTRAINT ck_ver_grad CHECK (grad_cnt >= 1),
   CONSTRAINT ck_ver_rate CHECK (zz_rate BETWEEN 0 AND 100 AND p2_rate BETWEEN 0 AND 100)
 );
 
@@ -185,7 +186,7 @@ CREATE TABLE admission (
   CONSTRAINT fk_adm_plan FOREIGN KEY (plan_id)    REFERENCES plan (plan_id),
   CONSTRAINT fk_adm_stu  FOREIGN KEY (student_id) REFERENCES student (student_id),
   CONSTRAINT ck_adm_seq  CHECK (seq_no >= 1),
-  CONSTRAINT ck_adm_grad CHECK (grad_no BETWEEN 1 AND 4),
+  CONSTRAINT ck_adm_grad CHECK (grad_no >= 1),
   CONSTRAINT ck_adm_vol  CHECK (vol_no BETWEEN 1 AND 6)
 );
 CREATE INDEX idx_adm_plan  ON admission (run_id, plan_id, seq_no);
@@ -279,11 +280,17 @@ WITH q AS (
   LEFT JOIN (SELECT plan_id, COUNT(*) AS cnt FROM admission GROUP BY plan_id) a
          ON a.plan_id = p.plan_id
 ), r AS (
-  -- 末位考生：同一（学校，批次）内最后写入的一条录取，考生与分数取自同一行。
-  -- 旧写法把 last_student 与 last_score 分别取 MAX，两者可能来自不同考生（H2 二批就中招）。
+  -- 末位考生：同一（学校，批次）内按实际投档录取日志最后写入的一条录取，
+  -- 不再用 plan_id DESC, seq_no DESC 冒充实际录取顺序；考生与分数取自同一行。
   SELECT p.school_id, p.batch, ad.student_id, ad.total_score,
-         ROW_NUMBER() OVER (PARTITION BY p.school_id, p.batch
-                            ORDER BY ad.plan_id DESC, ad.seq_no DESC) AS rn
+         ROW_NUMBER() OVER (
+           PARTITION BY p.school_id, p.batch
+           ORDER BY IFNULL((
+             SELECT MAX(l.log_id) FROM bid_log l
+              WHERE l.run_id = ad.run_id AND l.plan_id = ad.plan_id
+                AND l.student_id = ad.student_id AND l.action = 'ADMIT'
+           ), 0) DESC, ad.plan_id DESC, ad.seq_no DESC
+         ) AS rn
   FROM admission ad
   JOIN plan p ON p.plan_id = ad.plan_id
 ), g AS (

@@ -9,13 +9,15 @@ onMounted(() => {
   void meta.load()
 })
 const active = computed(() => {
-  if (route.path.startsWith('/runs')) return '/runs'
+  if (route.path.startsWith('/runs') || route.path.startsWith('/plans') || route.path.startsWith('/students')) return '/runs'
+  if (route.path === '/results' || route.path.startsWith('/schools') || route.path.startsWith('/juniors')) return '/results'
   return route.path
 })
 
 const menus = [
   { path: '/console', label: '投档控制台' },
   { path: '/runs', label: '运行记录' },
+  { path: '/results', label: '结果查询' },
   { path: '/data', label: '数据管理' },
   { path: '/stats', label: '统计' },
   { path: '/experiment', label: '滑档对照' },

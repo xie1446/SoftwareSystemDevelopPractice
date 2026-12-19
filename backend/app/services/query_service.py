@@ -14,6 +14,7 @@ from .. import engine_adapter as engine
 from ..core.errors import AppError
 from ..repositories import catalog as catalog_repo
 from ..repositories import runs as run_repo
+from ..repositories import stats as stats_repo
 from ..repositories.base import dicts, first
 from . import snapshot_store
 
@@ -61,8 +62,12 @@ def _derive_reason(con, run, stu, vol, plan, grad, ver):
             (stu["student_id"], vol["school_id"])).fetchone()
         if not q or q[0] != 1:
             return "N-03"
-    batch_ctrl = ver.get(f"ctrl_b{vol['batch']}", ver["base_l"])
-    if stu["total_score"] < max(plan["ctrl_line"], batch_ctrl):
+    if vol["batch"] in (1, 2):
+        plan_ctrl = plan["ctrl_line"] if plan["ctrl_line"] is not None else ver["base_l"]
+        eff_ctrl = max(ver["base_l"], plan_ctrl)
+    else:
+        eff_ctrl = ver["base_l"]
+    if stu["total_score"] < eff_ctrl:
         return "N-02"
     log = _log(con, run["run_id"], stu["student_id"], vol["batch"], vol["vol_no"], plan["plan_id"])
     if log and log["reason_code"]:
@@ -145,23 +150,92 @@ def student_track(con: sqlite3.Connection, run_id: int, student_id: str) -> dict
     }
 
 
+def _display_plan_result(rows: list[dict], plan: dict) -> dict:
+    """计划录取名单输出统一字段：最低分与末位考生独立；无人录取全部显示“无”。"""
+    NO = "无"
+    if not rows:
+        return {
+            "plan": plan, "rows": [], "count": 0,
+            "min_score": NO, "min_score_tie_no": NO,
+            "last": None, "last_student": NO, "last_student_id": NO,
+            "last_score": NO, "last_total_score": NO,
+            "last_vol_no": NO, "last_tie_no": NO, "last_student_tie_no": NO,
+            "last_grad_no": NO, "last_seq_no": NO,
+        }
+    # 最低分：分最低者；同分时取实际录取顺序更靠后的那条，其同分序号即最低分同分序号
+    min_row = min(rows, key=lambda r: (r["total_score"], -r["seq_no"]))
+    last = rows[-1]
+    return {
+        "plan": plan, "rows": rows, "count": len(rows),
+        "min_score": min_row["total_score"],
+        "min_score_tie_no": min_row["tie_no"],
+        "last": last,
+        "last_student": last["student_name"],
+        "last_student_id": last["student_id"],
+        "last_score": last["total_score"],
+        "last_total_score": last["total_score"],
+        "last_vol_no": last["vol_no"],
+        "last_tie_no": last["tie_no"],
+        "last_student_tie_no": last["tie_no"],
+        "last_grad_no": last["grad_no"],
+        "last_seq_no": last["seq_no"],
+    }
+
+
 def plan_admissions(con, run_id: int, plan_id: int) -> dict:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
         plan = catalog_repo.get_plan(rcon, plan_id)
         rows = run_repo.plan_admissions(rcon, run_id, plan_id)
-    scores = [r["total_score"] for r in rows]
-    return {
-        "plan": plan, "rows": rows,
-        "min_score": min(scores) if scores else None,
-        "last": rows[-1] if rows else None,
-        "count": len(rows),
-    }
+        # 同时补充计划级规模/余额信息，便于 PlanDetail 页面展示
+        extra = rcon.execute(
+            "SELECT q.init_quota, q.transfer_in, q.eff_quota, q.admitted, q.remain,"
+            " q.remain - IFNULL((SELECT SUM(amount) FROM transfer_log t"
+            "   WHERE t.from_plan_id=q.plan_id AND t.run_id=?),0) AS actual_remain"
+            " FROM v_plan_quota q WHERE q.plan_id=?", (run_id, plan_id)).fetchone()
+        if extra is not None:
+            plan.update({k: extra[k] for k in extra.keys() if k not in plan or plan[k] is None})
+    return _display_plan_result(rows, plan)
 
 
 def school_result(con, run_id: int, school_id: str, batch=None) -> dict:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
         catalog_repo.get_school(rcon, school_id)
         data = run_repo.school_result(rcon, run_id, school_id, batch)
+        stat_map = {r["plan_id"]: r for r in stats_repo.plan_stats(rcon, run_id)}
+        for p in data["plans"]:
+            extra = stat_map.get(p["plan_id"])
+            if extra:
+                for k in ("min_score", "min_score_tie_no", "last_student", "last_student_id",
+                          "last_score", "last_total_score", "last_vol_no", "last_tie_no",
+                          "last_student_tie_no", "last_grad_no", "last_seq_no"):
+                    p[k] = extra.get(k, "无")
+        if batch:
+            data["plans"] = [p for p in data["plans"] if p["batch"] == batch]
+        where = ["a.run_id=?", "p.school_id=?"]
+        args = [run_id, school_id]
+        if batch:
+            where.append("p.batch=?")
+            args.append(batch)
+        data["admissions"] = dicts(rcon.execute(
+            "SELECT a.student_id, st.name AS student_name, st.junior_id, j.school_name AS junior_name,"
+            " a.plan_id, p.batch, p.category, p.junior_id AS plan_junior_id,"
+            " a.grad_no, a.vol_no, a.seq_no, a.total_score, a.tie_no"
+            " FROM admission a JOIN plan p ON p.plan_id=a.plan_id"
+            " JOIN student st ON st.student_id=a.student_id"
+            " JOIN school j ON j.school_id=st.junior_id"
+            f" WHERE {' AND '.join(where)} ORDER BY p.batch, a.plan_id, a.seq_no", args))
+        # 批次汇总按实际投档末位考生返回姓名与编号
+        for s in data["summary"]:
+            sid = s.get("last_student")
+            if sid:
+                nm = rcon.execute("SELECT name FROM student WHERE student_id=?", (sid,)).fetchone()
+                s["last_student_id"] = sid
+                s["last_student"] = nm[0] if nm else sid
+            else:
+                s["last_student"] = "无"
+                s["last_student_id"] = "无"
+            if s.get("min_score") is None:
+                s["min_score"] = "无"
     data["totals"] = {
         "plan_cnt": sum(x["plan_cnt"] for x in data["summary"]),
         "eff_quota": sum(x["eff_quota"] for x in data["summary"]),
@@ -173,10 +247,38 @@ def school_result(con, run_id: int, school_id: str, batch=None) -> dict:
     return data
 
 
-def junior_result(con, run_id: int, junior_id: str) -> dict:
+def junior_result(con, run_id: int, junior_id: str, batch=None) -> dict:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
         catalog_repo.get_school(rcon, junior_id)
-        return run_repo.junior_result(rcon, run_id, junior_id)
+        data = run_repo.junior_result(rcon, run_id, junior_id)
+        data["junior"] = catalog_repo.get_school(rcon, junior_id)
+        where = ["st.junior_id=?", "a.run_id=?"]
+        args = [junior_id, run_id]
+        if batch:
+            where.append("p.batch=?")
+            args.append(batch)
+        admissions = dicts(rcon.execute(
+            "SELECT a.student_id, st.name AS student_name, a.plan_id, p.school_id,"
+            " sc.school_name, p.batch, p.category, p.junior_id AS plan_junior_id,"
+            " a.grad_no, a.vol_no, a.seq_no, a.total_score, a.tie_no"
+            " FROM admission a JOIN student st ON st.student_id=a.student_id"
+            " JOIN plan p ON p.plan_id=a.plan_id"
+            " JOIN school sc ON sc.school_id=p.school_id"
+            f" WHERE {' AND '.join(where)} ORDER BY p.batch, p.school_id, a.plan_id, a.seq_no",
+            args))
+        data["admissions"] = admissions
+        data["other_batches"] = [r for r in admissions if r["batch"] != 2]
+        if batch and batch != 2:
+            data["plans"] = []
+        # 补充二批子计划的完整统计字段
+        stat_map = {r["plan_id"]: r for r in stats_repo.plan_stats(rcon, run_id)}
+        for p in data["plans"]:
+            extra = stat_map.get(p["plan_id"])
+            if extra:
+                for k in ("min_score", "min_score_tie_no", "last_student", "last_student_id",
+                          "last_score", "last_total_score", "last_vol_no", "last_tie_no"):
+                    p[k] = extra.get(k, "无")
+    return data
 
 
 def _enrich_run_row(con, row: dict) -> dict:

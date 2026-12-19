@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
 
 from engine import check as check_mod                 # noqa: E402
 from engine import precheck, reason                   # noqa: E402
-from engine.candidate import fetch_candidates, grad_of  # noqa: E402
+from engine.candidate import fetch_candidates, grad_of, validate_params  # noqa: E402
 from engine.quota import QuotaBook                        # noqa: E402
 from engine.transfer import run_transfer                  # noqa: E402
 
@@ -49,8 +49,23 @@ def load_params(con, year, ver):
         "  FROM sys_version WHERE year=? AND ver=?", (year, ver)).fetchone()
     if r is None:
         raise LookupError(f"找不到数据版本 {year}-V{ver}")
+    validate_params(r[0], r[1], r[2], r[3])
+    # ctrl_b1..b4 仅作为历史兼容字段保留在参数快照中，引擎不再用它们抬高计划门槛。
     return dict(L=r[0], G1=r[1], STEP=r[2], K=r[3],
                 CTRL={1: r[4], 2: r[5], 3: r[6], 4: r[7]})
+
+
+def effective_ctrl(batch: int, plan_ctrl_line, base_l: int) -> int:
+    """R-PL-07 / R-GR-05：一批、二批以计划控制线为门槛（未设置取 L）；三、四批仅以 L 为门槛。"""
+    if batch in (1, 2):
+        line = base_l if plan_ctrl_line is None else plan_ctrl_line
+        return max(base_l, line)
+    return base_l
+
+
+def _emit(progress, **payload):
+    if progress is not None:
+        progress(payload)
 
 
 def load_plans(con, year, ver):
@@ -113,46 +128,65 @@ def _completed_batches_from_run(scope: int, param_json: str | None) -> list[int]
     return []
 
 
-def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope):
+def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope, progress=None):
     """按指定 scope（0 完整；1-4 单批）推进投档与结转，返回 (本步轮次, 本步新增录取, 本步结转列表)。"""
-    L, G1, STEP, CTRL = p["L"], p["G1"], p["STEP"], p["CTRL"]
+    L, G1, STEP = p["L"], p["G1"], p["STEP"]
     bands = p["K"] + 1
     rounds = 0
     admitted = 0
 
+    def _round_progress(batch, grad_no, vol_no, plan_id, action=None,
+                        student_id=None, quota_before=None, quota_after=None, stage="round"):
+        _emit(progress, stage=stage, batch=batch, grad_no=grad_no, vol_no=vol_no,
+              plan_id=plan_id, action=action, student_id=student_id,
+              quota_before=quota_before, quota_after=quota_after,
+              admitted=admitted, rounds=rounds)
+
     # ---------------- 第一批：自主招生，按校内考核排名取人 ----------------
-    # 同时校验批次控制线 CTRL[1]、最低控制线 L 以及各高中单校计划控制线 pl["ctrl_line"]
+    # 门槛 = max(L, 计划控制线)；不再使用通用批次控制线 CTRL[1..4] 隐式抬高门槛。
     if scope in (0, 1):
+        _emit(progress, stage="batch_start", batch=1, grad_no=0, vol_no=0,
+              plan_id=None, admitted=admitted, rounds=rounds)
         for pl in by_batch[1]:
-            floor_line = max(CTRL[1], L, pl["ctrl_line"])
+            floor_line = effective_ctrl(1, pl["ctrl_line"], L)
             rows = con.execute(ZZ_SQL, dict(school_id=pl["school_id"],
                                             floor_line=floor_line)).fetchall()
             cands = [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
             if not cands:
                 continue
             rounds += 1
-            before = book.remain(pl["plan_id"])
             for c in cands:
+                before = book.remain(pl["plan_id"])
                 g = grad_of(c["total_score"], L, G1, STEP)
                 if not book.take(pl["plan_id"]):
+                    after = book.remain(pl["plan_id"])
                     _log(con, run_id, 1, g, 1, pl["plan_id"], c["student_id"],
-                         "REJECT", "N-08", book.remain(pl["plan_id"]), book.remain(pl["plan_id"]))
+                         "REJECT", "N-08", before, after)
+                    _round_progress(1, g, 1, pl["plan_id"], "REJECT", c["student_id"],
+                                    before, after)
                     continue
                 seq_map[pl["plan_id"]] = seq_map.get(pl["plan_id"], 0) + 1
                 n = seq_map[pl["plan_id"]]
+                after = book.remain(pl["plan_id"])
                 _admit(con, run_id, pl, c, 1, g, 1, n)
                 _log(con, run_id, 1, g, 1, pl["plan_id"], c["student_id"],
-                     "ADMIT", None, before, book.remain(pl["plan_id"]), n)
+                     "ADMIT", None, before, after, n)
                 admitted += 1
+                _round_progress(1, g, 1, pl["plan_id"], "ADMIT", c["student_id"],
+                                before, after)
+        _emit(progress, stage="batch_end", batch=1, grad_no=0, vol_no=0,
+              plan_id=None, admitted=admitted, rounds=rounds)
 
     # ---------------- 第二、三、四批：梯度 -> 志愿 -> 计划 ----------------
     def run_batches(batches):
         nonlocal rounds, admitted
         for b in batches:
+            _emit(progress, stage="batch_start", batch=b, grad_no=0, vol_no=0,
+                  plan_id=None, admitted=admitted, rounds=rounds)
             for g in range(1, bands + 1):
                 for k in range(1, BATCH_CAP[b] + 1):
                     for pl in by_batch[b]:
-                        eff_ctrl = max(CTRL[b], pl["ctrl_line"])
+                        eff_ctrl = effective_ctrl(b, pl["ctrl_line"], L)
                         cands = fetch_candidates(
                             con, run_id=run_id, batch=b, grad_no=g, vol_no=k,
                             school_id=pl["school_id"], ctrl_line=eff_ctrl,
@@ -164,22 +198,31 @@ def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope):
                             for c in cands:
                                 _log(con, run_id, b, g, k, pl["plan_id"], c["student_id"],
                                      "REJECT", "N-07", 0, 0)
+                            _round_progress(b, g, k, pl["plan_id"], "REJECT", cands[-1]["student_id"],
+                                            0, 0)
                             continue
                         rounds += 1
-                        before = book.remain(pl["plan_id"])
                         for c in cands:
+                            before = book.remain(pl["plan_id"])
                             if not book.take(pl["plan_id"]):
                                 # 本轮前面的候选已把余额用光：同轮次排序靠后（N-08）
+                                after = book.remain(pl["plan_id"])
                                 _log(con, run_id, b, g, k, pl["plan_id"], c["student_id"],
-                                     "REJECT", "N-08",
-                                     book.remain(pl["plan_id"]), book.remain(pl["plan_id"]))
+                                     "REJECT", "N-08", before, after)
+                                _round_progress(b, g, k, pl["plan_id"], "REJECT",
+                                                c["student_id"], before, after)
                                 continue
                             seq_map[pl["plan_id"]] = seq_map.get(pl["plan_id"], 0) + 1
                             n = seq_map[pl["plan_id"]]
+                            after = book.remain(pl["plan_id"])
                             _admit(con, run_id, pl, c, b, g, k, n)
                             _log(con, run_id, b, g, k, pl["plan_id"], c["student_id"],
-                                 "ADMIT", None, before, book.remain(pl["plan_id"]), n)
+                                 "ADMIT", None, before, after, n)
                             admitted += 1
+                            _round_progress(b, g, k, pl["plan_id"], "ADMIT",
+                                            c["student_id"], before, after)
+            _emit(progress, stage="batch_end", batch=b, grad_no=0, vol_no=0,
+                  plan_id=None, admitted=admitted, rounds=rounds)
 
     # 4.1 的范围分支：0 完整；1 一批；2 二批+结转；3 结转(幂等)+三批；4 四批
     if scope in (0, 2):
@@ -187,6 +230,9 @@ def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope):
     transfers = []
     if scope in (0, 2, 3):
         transfers = run_transfer(con, run_id, book, plans)   # 批二结束、批三开始前，只转一次
+        _emit(progress, stage="transfer_done", batch=2, grad_no=0, vol_no=0,
+              plan_id=None, admitted=admitted, rounds=rounds,
+              transfer_cnt=len(transfers))
     if scope == 0:
         run_batches([3, 4])
     elif scope == 3:
@@ -197,20 +243,26 @@ def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope):
     return rounds, admitted, transfers
 
 
-def execute(con, run_id):
-    """按 4.1 执行一条已建好的运行：断言 status=0 → 预检 → 按范围跑批 → 结转 → 守恒 → 汇总。"""
+def execute(con, run_id, progress=None, prestarted=False):
+    """按 4.1 执行一条已建好的运行：断言 status=0（或已预提交为运行中的 status=1）→ 预检 → 按范围跑批 → 结转 → 守恒 → 汇总。"""
     row = con.execute(
         "SELECT status, year, ver, IFNULL(scope_batch, 0), param_json FROM sim_run WHERE run_id=?",
         (run_id,)).fetchone()
     if row is None:
         raise LookupError(f"找不到运行 {run_id}")
-    if row[0] != 0:
+    if prestarted:
+        if row[0] != 1:
+            raise RuntimeError("该运行状态不是运行中，不得以预启动方式执行")
+    elif row[0] != 0:
         raise RuntimeError("该运行已执行，不得重复执行")
     year, ver, scope, param_json = row[1], row[2], row[3], row[4]
     completed_batches = _completed_batches_from_run(scope, param_json)
 
-    con.execute("UPDATE sim_run SET status=1, started_at=datetime('now','localtime')"
-                " WHERE run_id=?", (run_id,))
+    if not prestarted:
+        con.execute("UPDATE sim_run SET status=1, started_at=datetime('now','localtime')"
+                    " WHERE run_id=?", (run_id,))
+    _emit(progress, stage="precheck", batch=0, grad_no=0, vol_no=0,
+          plan_id=None, admitted=0, rounds=0)
 
     # 4.2 运行预检：12 项，任一阻塞项命中就中止，不产生任何录取数据
     items = precheck.run(con, year=year, ver=ver, run_id=run_id)
@@ -219,6 +271,8 @@ def execute(con, run_id):
         con.execute("UPDATE sim_run SET status=3, remark=?,"
                     " finished_at=datetime('now','localtime') WHERE run_id=?",
                     (precheck.remark(items), run_id))
+        _emit(progress, stage="precheck_failed", batch=0, grad_no=0, vol_no=0,
+              plan_id=None, admitted=0, rounds=0)
         return dict(run_id=run_id, ok=False, rounds=0, admitted=0, transfers=[], totals={},
                     precheck=[i.as_dict() for i in items], checks=[])
 
@@ -237,7 +291,7 @@ def execute(con, run_id):
         for b in completed_batches:
             r_b, a_b, t_b = _run_scope_loop(
                 con, run_id, p=p, plans=plans, by_batch=by_batch,
-                book=book, seq_map=seq_map, scope=b,
+                book=book, seq_map=seq_map, scope=b, progress=progress,
             )
             rounds += r_b
             admitted += a_b
@@ -245,7 +299,7 @@ def execute(con, run_id):
     else:
         rounds, admitted, transfers = _run_scope_loop(
             con, run_id, p=p, plans=plans, by_batch=by_batch,
-            book=book, seq_map=seq_map, scope=scope,
+            book=book, seq_map=seq_map, scope=scope, progress=progress,
         )
 
     # 4.1 收尾：守恒不成立就回滚本次运行的录取/日志/流水，并把运行标成失败
@@ -258,6 +312,8 @@ def execute(con, run_id):
             "UPDATE sim_run SET status=3, remark=?,"
             " finished_at=datetime('now','localtime') WHERE run_id=?",
             ("断言失败：" + "、".join(r.code for r in failed) + "（已回滚本次运行的明细）", run_id))
+        _emit(progress, stage="checks_failed", batch=0, grad_no=0, vol_no=0,
+              plan_id=None, admitted=0, rounds=rounds)
         return dict(run_id=run_id, ok=False, rounds=rounds, admitted=0, transfers=[],
                     totals=book.totals(), precheck=[i.as_dict() for i in items],
                     checks=[dict(code=r.code, title=r.title, ok=r.ok, detail=r.detail)
@@ -266,6 +322,9 @@ def execute(con, run_id):
     con.execute("UPDATE sim_run SET status=2, remark=?,"
                 " finished_at=datetime('now','localtime') WHERE run_id=?",
                 (precheck.summary(items), run_id))
+    _emit(progress, stage="finished", batch=4, grad_no=0, vol_no=0,
+          plan_id=None, admitted=admitted, rounds=rounds,
+          totals=book.totals())
     return dict(run_id=run_id, ok=True, rounds=rounds, admitted=admitted,
                 transfers=transfers, totals=book.totals(),
                 completed_batches=completed_batches,
@@ -275,7 +334,7 @@ def execute(con, run_id):
 
 
 def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
-                 prev_con=None, oper="分批续跑"):
+                 prev_con=None, oper="分批续跑", progress=None):
     """基于前序分批运行继续执行下一批（1 -> 2+结转 -> 3 -> 4）。
 
     从 prev_con（默认为 con）继承 prev_run_id 的录取明细、结转流水与投档日志，
@@ -389,7 +448,7 @@ def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
 
     rounds, batch_admitted, transfers = _run_scope_loop(
         con, run_id, p=p, plans=plans, by_batch=by_batch,
-        book=book, seq_map=seq_map, scope=scope,
+        book=book, seq_map=seq_map, scope=scope, progress=progress,
     )
 
     # C1—C5 守恒断言
@@ -421,17 +480,17 @@ def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
                         for r in results])
 
 
-def run_engine(con, *, year, ver, run_code, oper="阶段二推演", scope=0):
+def run_engine(con, *, year, ver, run_code, oper="阶段二推演", scope=0, progress=None):
     """建运行 + 执行，一次到位（4.1 的主入口）。scope=0 为完整运行。"""
     return execute(con, new_run(con, year=year, ver=ver, run_code=run_code,
-                                oper=oper, scope=scope))
+                                oper=oper, scope=scope), progress=progress)
 
 
-def rerun(con, orig_run_id, run_code=None):
+def rerun(con, orig_run_id, run_code=None, progress=None):
     """4.8 重跑：只允许重跑已完成的运行，新运行 mode=2、rerun_of=原运行号、参数快照照抄。
 
-    阶段二的口径是“库里只保留一次运行的明细”（三个视图是全表聚合），所以重跑前
-    清掉三张明细表；sim_run 里原运行记录保留，便于对比模式/来源。
+    重跑前强制校验当前连接上的数据哈希与原版本记录一致；不一致时明确拒绝，不得只警告后继续。
+    阶段二口径下重跑前清掉三张明细表；sim_run 保留原运行记录。
     """
     orig = con.execute(
         "SELECT year, ver, param_json, status, IFNULL(scope_batch, 0)"
@@ -440,10 +499,17 @@ def rerun(con, orig_run_id, run_code=None):
         raise LookupError(f"找不到运行 {orig_run_id}")
     if orig[3] != 2:
         raise RuntimeError("只能重跑已完成的运行")
-    ver_row = con.execute("SELECT status FROM sys_version WHERE year=? AND ver=?",
+    ver_row = con.execute("SELECT status, data_hash FROM sys_version WHERE year=? AND ver=?",
                           (orig[0], orig[1])).fetchone()
     if not ver_row or ver_row[0] != 1:
         raise RuntimeError("原运行引用的版本已不生效，不能重跑（R-YX-02）")
+    stored_hash = ver_row[1]
+    if stored_hash:
+        now_hash = precheck.data_hash(con, orig[0], orig[1])
+        if stored_hash != now_hash:
+            raise RuntimeError(
+                "数据哈希不一致，拒绝重跑：当前输入已不同于原运行冻结的输入快照；"
+                "请使用原运行输入快照重跑，或新建数据版本后重新运行")
 
     for t in ("admission", "bid_log", "transfer_log"):
         con.execute(f"DELETE FROM {t}")
@@ -451,7 +517,7 @@ def rerun(con, orig_run_id, run_code=None):
     run_id = new_run(con, year=orig[0], ver=orig[1], run_code=code,
                      oper=f"重跑自 R{orig_run_id:02d}", mode=2, rerun_of=orig_run_id,
                      param_json=orig[2], scope=orig[4])
-    res = execute(con, run_id)
+    res = execute(con, run_id, progress=progress)
     res["orig_run_id"] = orig_run_id
     return res
 

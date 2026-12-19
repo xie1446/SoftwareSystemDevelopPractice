@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { del, exportUrl, get, post } from '../api/http'
+import { del, exportUrl, get, post, put } from '../api/http'
 import { useAsync } from '../composables/useAsync'
 import PageState from '../components/PageState.vue'
 import { useMetaStore } from '../stores/meta'
@@ -177,8 +177,81 @@ function statusType(s: number) {
   return s === 2 ? 'success' : s === 1 ? 'warning' : s === 3 ? 'danger' : 'info'
 }
 
-function openExport(kind: string) {
-  if (latestDone.value) window.open(exportUrl(kind, latestDone.value.run_id), '_blank')
+function openExport(kind: string, format: 'csv' | 'xlsx' = 'csv') {
+  if (latestDone.value) window.open(exportUrl(kind, latestDone.value.run_id, format), '_blank')
+}
+
+// ---------------- 版本参数配置 ----------------
+const versionDialog = ref(false)
+const versionSaving = ref(false)
+const versionForm = reactive({
+  year: 2027,
+  ver: 1,
+  base_l: 500,
+  base_g1: 620,
+  grad_step: 40,
+  grad_cnt: 3,
+  default_ctrl: 500,
+  zz_rate: 10,
+  p2_rate: 50,
+  remark: ''
+})
+const calcK = computed(() => {
+  if (!versionForm.base_l || !versionForm.base_g1 || !versionForm.grad_step) return 0
+  if (versionForm.base_g1 <= versionForm.base_l || versionForm.grad_step <= 0) return 0
+  return Math.ceil((versionForm.base_g1 - versionForm.base_l) / versionForm.grad_step)
+})
+
+function defaultCtrlText(v: Version) {
+  const vals = [v.ctrl_b1, v.ctrl_b2, v.ctrl_b3, v.ctrl_b4]
+  if (vals.every((x) => x === vals[0])) return String(vals[0] ?? '—')
+  return `一${vals[0]} / 二${vals[1]} / 三${vals[2]} / 四${vals[3]}`
+}
+
+function editVersion(v: Version) {
+  versionForm.year = v.year
+  versionForm.ver = v.ver
+  versionForm.base_l = v.base_l
+  versionForm.base_g1 = v.base_g1
+  versionForm.grad_step = v.grad_step
+  versionForm.grad_cnt = v.grad_cnt
+  versionForm.default_ctrl = v.ctrl_b1
+  versionForm.zz_rate = v.zz_rate
+  versionForm.p2_rate = v.p2_rate
+  versionForm.remark = v.remark ?? ''
+  versionDialog.value = true
+}
+
+function useLAsDefaultCtrl() {
+  versionForm.default_ctrl = versionForm.base_l
+}
+
+async function saveVersion() {
+  versionSaving.value = true
+  try {
+    const defaultCtrl = versionForm.default_ctrl
+    await put(`/meta/versions/${versionForm.year}/${versionForm.ver}`, {
+      base_l: versionForm.base_l,
+      base_g1: versionForm.base_g1,
+      grad_step: versionForm.grad_step,
+      grad_cnt: versionForm.grad_cnt,
+      ctrl_b1: defaultCtrl,
+      ctrl_b2: defaultCtrl,
+      ctrl_b3: defaultCtrl,
+      ctrl_b4: defaultCtrl,
+      zz_rate: versionForm.zz_rate,
+      p2_rate: versionForm.p2_rate,
+      remark: versionForm.remark
+    })
+    ElMessage.success('版本参数已更新并记录到版本备注')
+    versionDialog.value = false
+    await meta.reload()
+    await versions.run()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    versionSaving.value = false
+  }
 }
 
 onMounted(() => {
@@ -201,17 +274,25 @@ onMounted(() => {
           <el-table-column prop="base_g1" label="G1" width="70" />
           <el-table-column prop="grad_step" label="Δ" width="60" />
           <el-table-column prop="grad_cnt" label="K" width="60" />
-          <el-table-column prop="ctrl_b1" label="一批线" width="90" />
-          <el-table-column prop="ctrl_b2" label="二批线" width="90" />
-          <el-table-column prop="ctrl_b3" label="三批线" width="90" />
-          <el-table-column prop="ctrl_b4" label="四批线" width="90" />
+          <el-table-column label="默认计划控制线" width="150">
+            <template #default="{ row }">{{ defaultCtrlText(row) }}</template>
+          </el-table-column>
           <el-table-column label="状态" width="80">
             <template #default="{ row }">
               <el-tag :type="row.status === 1 ? 'success' : 'info'">{{ row.status }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column prop="remark" label="备注" min-width="160" />
+          <el-table-column label="操作" width="90">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="editVersion(row)">编辑</el-button>
+            </template>
+          </el-table-column>
         </el-table>
+        <p class="muted" style="margin-top: 8px">
+          说明：默认计划控制线仅用于生成计划，默认等于 L，四批一致时只显示一个值，<b>不是各批次录取分数线</b>。
+          实际投档门槛：一批、二批取 max(L, 各计划 ctrl_line)，三、四批取 L；最低录取分请到「统计」或「结果查询」页查看。
+        </p>
       </PageState>
     </div>
 
@@ -219,8 +300,9 @@ onMounted(() => {
       <div class="row-between">
         <h3 class="section-title">运行记录</h3>
         <div>
-          <el-button size="small" @click="openExport('summary')">导出汇总</el-button>
-          <el-button size="small" @click="openExport('details')">导出明细</el-button>
+          <el-button size="small" @click="openExport('summary', 'csv')">导出汇总 CSV</el-button>
+          <el-button size="small" @click="openExport('details', 'csv')">导出明细 CSV</el-button>
+          <el-button size="small" @click="openExport('plans', 'xlsx')">导出计划 XLSX</el-button>
           <el-button size="small" type="danger" @click="reset">重置运行表</el-button>
         </div>
       </div>
@@ -311,5 +393,44 @@ onMounted(() => {
         </el-table>
       </PageState>
     </div>
+
+    <el-dialog v-model="versionDialog" title="编辑版本参数" width="640px">
+      <el-form label-width="130px">
+        <el-form-item label="数据版本">
+          <el-tag>{{ versionForm.year }}-V{{ versionForm.ver }}</el-tag>
+        </el-form-item>
+        <el-form-item label="最低控制线 L">
+          <el-input-number v-model="versionForm.base_l" :min="1" />
+        </el-form-item>
+        <el-form-item label="第一梯度线 G1">
+          <el-input-number v-model="versionForm.base_g1" :min="1" />
+        </el-form-item>
+        <el-form-item label="梯度步长 Δ">
+          <el-input-number v-model="versionForm.grad_step" :min="1" />
+        </el-form-item>
+        <el-form-item label="梯度档数 K">
+          <el-input-number v-model="versionForm.grad_cnt" :min="1" />
+          <span class="muted" style="margin-left: 8px">
+            按公式 K = ceil((G1 − L) / Δ) = {{ calcK }}；保存时若不一致会被拒绝
+          </span>
+        </el-form-item>
+        <el-form-item label="默认计划控制线">
+          <el-button size="small" style="margin-right: 8px" @click="useLAsDefaultCtrl">设为 L</el-button>
+          <el-input-number v-model="versionForm.default_ctrl" :min="1" style="width: 130px" />
+          <span class="muted" style="margin-left: 8px">仅生成计划用，默认等于 L，不抬高投档门槛</span>
+        </el-form-item>
+        <el-form-item label="自招比例 / 二批比例">
+          <el-input-number v-model="versionForm.zz_rate" :min="0" :max="100" /> %
+          <el-input-number v-model="versionForm.p2_rate" :min="0" :max="100" style="margin-left: 8px" /> %
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="versionForm.remark" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="versionDialog = false">取消</el-button>
+        <el-button type="primary" :loading="versionSaving" @click="saveVersion">保存并校验</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>

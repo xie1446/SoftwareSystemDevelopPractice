@@ -4,7 +4,7 @@
 案例集不是运行库：写到 data/case_slide.db，schema 仍执行 sql/schema.sql。
 规模：2 所初中 / 3 所高中 / 20 名考生。只构造统招批次（三批、四批），
 不设名额分配子计划，目的是把“同梯度内志愿顺序”单独暴露出来；
-因此本库只用于案例演示，不作为计划切分验收数据（P-11 会给出警告）。
+因此本库只用于案例演示，不作为计划切分验收数据（P-11 会给出非阻塞警告）。
 
 人工预期（先写死，再跑系统比对）：
   E1 批次滑档后仍被录取：S05 715，三批 v1 报 A、v2 报 B，两个计划都已满（N-07），
@@ -73,8 +73,8 @@ def build() -> None:
     con.execute(
         "INSERT INTO sys_version (year, ver, base_l, base_g1, grad_step, grad_cnt,"
         " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, zz_rate, p2_rate, seed, scale_cfg, status, remark)"
-        " VALUES (2027,1,600,720,40,3,650,620,600,600,10,50,2027,?,1,?)",
-        (json.dumps({"students": 20, "high": 3, "juniors": 2}, ensure_ascii=False), "滑档案例集"))
+        " VALUES (2027,1,600,720,40,3,600,600,600,600,10,50,2027,?,1,?)",
+        (None, "滑档案例集"))
     con.executemany(
         "INSERT INTO school (school_id, school_name, school_type, district, status)"
         " VALUES (?,?, 'J', '案例区', 1)", [("J1", "案例初中一"), ("J2", "案例初中二")])
@@ -85,7 +85,7 @@ def build() -> None:
     con.executemany(
         "INSERT INTO plan (year, ver, school_id, batch, category, junior_id, init_quota, ctrl_line)"
         " VALUES (2027,1,?,?, 'TK', NULL, ?, ?)",
-        [("A", 3, 1, 720), ("B", 3, 6, 600), ("C", 4, 6, 600)])
+        [("A", 3, 1, 600), ("B", 3, 6, 600), ("C", 4, 6, 600)])
     con.executemany(
         "INSERT INTO student (student_id, name, junior_id, total_score, tie_no, year, ver, status)"
         " VALUES (?,?,?,?,?,2027,1,1)",

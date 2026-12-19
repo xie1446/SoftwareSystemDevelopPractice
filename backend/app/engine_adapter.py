@@ -20,13 +20,14 @@ from engine import check as _check          # noqa: E402
 from engine import precheck as _precheck    # noqa: E402
 from engine import reason as _reason        # noqa: E402
 from engine.candidate import grad_of as _grad_of  # noqa: E402
+from engine.candidate import validate_params as _validate_params  # noqa: E402
 
 
 def run_engine(con, *, year: int, ver: int, run_code: str, oper: str = "接口运行",
-               scope: int = 0) -> dict:
+               scope: int = 0, progress=None) -> dict:
     """建运行 + 执行；不提交事务，commit 由调用方负责。"""
     return _batch.run_engine(con, year=year, ver=ver, run_code=run_code,
-                             oper=oper, scope=scope)
+                             oper=oper, scope=scope, progress=progress)
 
 
 def new_run(con, *, year: int, ver: int, run_code: str, oper: str = "接口运行",
@@ -36,18 +37,20 @@ def new_run(con, *, year: int, ver: int, run_code: str, oper: str = "接口运�
                           scope=scope)
 
 
-def execute(con, run_id: int) -> dict:
-    return _batch.execute(con, run_id)
+def execute(con, run_id: int, progress=None, prestarted=False) -> dict:
+    return _batch.execute(con, run_id, progress=progress, prestarted=prestarted)
 
 
 def continue_run(con, *, year: int, ver: int, run_code: str, scope: int,
-                 prev_run_id: int, prev_con=None, oper: str = "分批续跑") -> dict:
+                 prev_run_id: int, prev_con=None, oper: str = "分批续跑",
+                 progress=None) -> dict:
     return _batch.continue_run(con, year=year, ver=ver, run_code=run_code, scope=scope,
-                               prev_run_id=prev_run_id, prev_con=prev_con, oper=oper)
+                               prev_run_id=prev_run_id, prev_con=prev_con, oper=oper,
+                               progress=progress)
 
 
-def rerun(con, orig_run_id: int, run_code: str | None = None) -> dict:
-    return _batch.rerun(con, orig_run_id, run_code=run_code)
+def rerun(con, orig_run_id: int, run_code: str | None = None, progress=None) -> dict:
+    return _batch.rerun(con, orig_run_id, run_code=run_code, progress=progress)
 
 
 def compare_runs(con, a: int, b: int):
@@ -79,3 +82,13 @@ def grad_of(score: int, base_l: int, base_g1: int, step: int) -> int | None:
 def data_hash(con, *, year: int, ver: int) -> str:
     """版本数据哈希（与 P-12 同一口径），供生成库切换后补写 sys_version.data_hash。"""
     return _precheck.data_hash(con, year, ver)
+
+
+def validate_params(base_l: int, base_g1: int, step: int, grad_cnt: int | None = None) -> int:
+    """校验 L/G1/Δ/K 是否满足 R-GR-01/02/08，非法时抛 ValueError。"""
+    return _validate_params(base_l, base_g1, step, grad_cnt)
+
+
+def plan_structure_errors(con, *, year: int, ver: int) -> list[tuple]:
+    """计划结构关系与切分守恒校验（预检/导入/API 共用同一口径）。"""
+    return _precheck.plan_structure_errors(con, year, ver)

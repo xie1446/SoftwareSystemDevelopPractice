@@ -21,8 +21,18 @@ interface AdmissionRow {
 interface PlanAdmissions {
   plan: PlanRow
   rows: AdmissionRow[]
-  min_score: number | null
+  min_score: number | string
+  min_score_tie_no: number | string
   last: AdmissionRow | null
+  last_student: string
+  last_student_id: string | number
+  last_score: number | string
+  last_total_score: number | string
+  last_vol_no: number | string
+  last_tie_no: number | string
+  last_student_tie_no: number | string
+  last_grad_no: number | string
+  last_seq_no: number | string
   count: number
 }
 
@@ -32,8 +42,8 @@ const runId = ref<number | null>(route.query.run_id ? Number(route.query.run_id)
 
 const detail = useAsync(async () => {
   if (!runId.value) {
-    const runs = await get<Page<RunRow>>('/runs', { page: 1, size: 1 })
-    runId.value = runs.items[0]?.run_id ?? null
+    const runs = await get<Page<RunRow>>('/runs', { page: 1, size: 50 })
+    runId.value = runs.items.find((r) => r.status === 2 && r.viewable !== false)?.run_id ?? null
   }
   if (!runId.value) throw new Error('没有可用的运行记录')
   return get<PlanAdmissions>(`/plans/${planId}/admissions`, { run_id: runId.value })
@@ -68,13 +78,27 @@ onMounted(() => {
             <div class="metric-value">{{ plan.eff_quota }}</div>
           </div>
           <div class="metric">
-            <div class="metric-label">最低录取分</div>
-            <div class="metric-value">{{ detail.data.value.min_score ?? '无' }}</div>
+            <div class="metric-label">最低录取分 / 同分序号</div>
+            <div class="metric-value small">
+              {{ detail.data.value.min_score }} / {{ detail.data.value.min_score_tie_no }}
+            </div>
           </div>
           <div class="metric">
-            <div class="metric-label">末位考生</div>
+            <div class="metric-label">末位考生（姓名 / 编号）</div>
             <div class="metric-value small">
-              {{ detail.data.value.last ? `${detail.data.value.last.student_name}（${detail.data.value.last.total_score}）` : '无' }}
+              {{ detail.data.value.last_student }} / {{ detail.data.value.last_student_id }}
+            </div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">末位总分 / 志愿 / 同分序号</div>
+            <div class="metric-value small">
+              {{ detail.data.value.last_score }} / {{ detail.data.value.last_vol_no }} / {{ detail.data.value.last_tie_no }}
+            </div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">计划余额</div>
+            <div class="metric-value small">
+              剩余 {{ plan.remain }} ｜ 实际余额 {{ plan.actual_remain ?? plan.remain }}
             </div>
           </div>
         </div>

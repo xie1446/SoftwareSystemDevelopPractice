@@ -30,5 +30,5 @@ def school_result(school_id: str, run_id: int, batch: int | None = None, con=Dep
 
 
 @router.get("/juniors/{junior_id}/result")
-def junior_result(junior_id: str, run_id: int, con=Depends(get_conn)):
-    return query_service.junior_result(con, run_id, junior_id)
+def junior_result(junior_id: str, run_id: int, batch: int | None = None, con=Depends(get_conn)):
+    return query_service.junior_result(con, run_id, junior_id, batch)

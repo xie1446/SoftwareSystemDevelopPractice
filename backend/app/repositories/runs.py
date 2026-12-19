@@ -164,7 +164,7 @@ def progress(con, run_id: int) -> dict:
         " FROM bid_log WHERE run_id=? ORDER BY log_id DESC LIMIT 1", (run_id,)))
     return {"run_id": run_id, "status": run["status"], "status_text": run["status_text"],
             "admitted": adm, "last_round": last,
-            "note": "引擎单事务提交，运行中只能看到状态；轮次明细在提交后可见"}
+            "note": "运行中可通过独立进度文件查看当前批次/梯度/志愿/计划与余额；已提交明细在运行结束后可见"}
 
 
 def plan_admissions(con, run_id: int, plan_id: int) -> list[dict]:

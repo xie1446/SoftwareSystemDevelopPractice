@@ -159,6 +159,53 @@ export interface PlanRow {
   remain: number
   actual_remain?: number
   rate: number
+  min_score?: number | string
+  min_score_tie_no?: number | string
+  last_student?: string
+  last_student_id?: string | number
+  last_score?: number | string
+  last_total_score?: number | string
+  last_vol_no?: number | string
+  last_tie_no?: number | string
+  last_student_tie_no?: number | string
+  last_grad_no?: number | string
+  last_seq_no?: number | string
+  [k: string]: unknown
+}
+
+export interface PlanStatsRow extends PlanRow {
+  min_score: number | string
+  min_score_tie_no: number | string
+  last_student: string
+  last_student_id: string | number
+  last_score: number | string
+  last_total_score?: number | string
+  last_vol_no: number | string
+  last_tie_no: number | string
+  last_student_tie_no?: number | string
+  last_grad_no?: number | string
+  last_seq_no?: number | string
+}
+
+export interface RunProgress {
+  run_id: number
+  status: number
+  status_text: string
+  admitted: number
+  current_batch?: number | null
+  current_grad?: number | null
+  current_vol?: number | null
+  current_plan_id?: number | null
+  current_action?: string | null
+  current_student_id?: string | null
+  current_quota_before?: number | null
+  current_quota_after?: number | null
+  current_remain?: number | null
+  stage?: string
+  rounds?: number
+  updated_at?: string
+  note?: string
+  last_round?: unknown
 }
 
 export interface StudentRow {

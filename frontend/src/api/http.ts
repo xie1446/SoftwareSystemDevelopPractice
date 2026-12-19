@@ -65,4 +65,5 @@ export const upload = <T>(path: string, file: File) => {
   return request<T>(path, { method: 'POST', body: fd })
 }
 
-export const exportUrl = (kind: string, runId: number) => `/api/exports/${kind}?run_id=${runId}`
+export const exportUrl = (kind: string, runId: number, format: 'csv' | 'xlsx' = 'csv') =>
+  `/api/exports/${kind}?run_id=${runId}&format=${format}`

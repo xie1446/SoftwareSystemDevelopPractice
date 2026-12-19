@@ -36,6 +36,22 @@ SELECT s.student_id, s.total_score, s.tie_no
 """
 
 
+def validate_params(base_l: int, base_g1: int, step: int, grad_cnt: int | None = None) -> int:
+    """校验 R-GR-01/02/08 梯度参数，返回按公式计算的 K；非法时抛出带明确说明的 ValueError。"""
+    if base_l is None or base_g1 is None or step is None:
+        raise ValueError("PARAM_INVALID: L、G1、Δ 均必填")
+    if base_l <= 0:
+        raise ValueError("PARAM_INVALID: L 必须大于 0")
+    if base_g1 <= base_l:
+        raise ValueError("PARAM_INVALID: G1 必须大于 L")
+    if step <= 0:
+        raise ValueError("PARAM_INVALID: Δ 必须大于 0")
+    k_calc = (base_g1 - base_l + step - 1) // step
+    if grad_cnt is not None and int(grad_cnt) != k_calc:
+        raise ValueError(f"PARAM_INVALID: K 必须等于 ceil((G1-L)/Δ)={k_calc}，收到 {grad_cnt}")
+    return k_calc
+
+
 def grad_of(score: int, base_l: int, base_g1: int, step: int) -> int | None:
     """分数落在第几梯度档：>= G1 为 1 档，此后每 step 分一档；低于 L 返回 None。
 
@@ -58,6 +74,9 @@ def grad_bounds(grad_no: int, base_l: int, base_g1: int, step: int) -> tuple[int
         raise ValueError(f"梯度档从 1 起，收到 {grad_no}")
     if grad_no == 1:
         return base_g1, None
+    k_calc = validate_params(base_l, base_g1, step)
+    if grad_no > k_calc + 1:
+        raise ValueError(f"梯度档 {grad_no} 超出合法范围 1..{k_calc + 1}")
     lo = max(base_g1 - (grad_no - 1) * step, base_l)
     hi = base_g1 - (grad_no - 2) * step - 1
     return lo, hi

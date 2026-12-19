@@ -1,13 +1,19 @@
 # -*- coding: utf-8 -*-
 """投档运行服务：预检、完整/单批运行、重跑、重置。
 
-事务边界：service 内只开一次事务，commit 在 start/rerun/reset 内完成；
-引擎自身不提交，失败时整单回滚。
+事务边界：
+  - 普通运行先提交 sim_run(status=1) 的“占位行”，使其他请求能立刻看到 run_id 与进度；
+    预检和投档明细在随后的事务里执行，失败整单回滚并把运行状态明确置为 3；
+  - 重跑始终读取原运行快照的输入，在临时库执行后把结果写回主库并生成新快照，
+    不读取被修改后的主库基础数据。
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import sqlite3
+import tempfile
+import time
 from datetime import datetime
 
 from .. import engine_adapter as engine
@@ -57,6 +63,22 @@ def backup(con: sqlite3.Connection, prefix: str = "zk_sim") -> str:
     return name
 
 
+def _make_progress(con: sqlite3.Connection, run_id: int):
+    """进度回调：节流写独立进度文件（不依赖未提交事务，其他请求可实时读取）。"""
+    state = {"t": 0.0, "stage": None}
+
+    def cb(payload: dict):
+        now = time.monotonic()
+        stage = payload.get("stage")
+        urgent = stage in ("precheck", "precheck_failed", "finished", "checks_failed") or stage != state["stage"]
+        if urgent or now - state["t"] >= 0.08:
+            snapshot_store.write_progress(con, run_id, payload)
+            state["t"] = now
+            state["stage"] = stage
+
+    return cb
+
+
 def precheck(con: sqlite3.Connection, *, year: int, ver: int) -> dict:
     """预检要模拟“清空当前明细表之后”的状态：开事务、清明细、预检、回滚，不落任何数据。"""
     con.execute("BEGIN IMMEDIATE")
@@ -69,56 +91,96 @@ def precheck(con: sqlite3.Connection, *, year: int, ver: int) -> dict:
     return {"items": items, "blocking": blocking, "passed": not blocking}
 
 
+def _start_continue(con, *, year, ver, run_code, scope, continue_from):
+    """分批续跑：保持阶段三的一次事务语义，继承前序运行明细与结转。"""
+    snapshot_store.ensure_queryable(con, continue_from)
+    snapshot_store.save_input_snapshot(con, year, ver)
+    with snapshot_store.open_run_conn(con, continue_from) as prev_con:
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            busy = con.execute(
+                "SELECT run_id, run_code FROM sim_run WHERE year=? AND ver=? AND status=1",
+                (year, ver)).fetchone()
+            if busy:
+                raise AppError("E-RUN-BUSY", "同一数据版本已有运行在执行", 409,
+                               {"run_id": busy[0], "run_code": busy[1]})
+            _archive_conflicting_run_code(con, run_code)
+            try:
+                res = engine.continue_run(
+                    con, year=year, ver=ver, run_code=run_code,
+                    scope=scope, prev_run_id=continue_from, prev_con=prev_con,
+                    oper=f"分批续跑（第{scope}批，接 R{continue_from}）",
+                )
+            except (RuntimeError, ValueError, LookupError) as e:
+                code = "E-RUN-SEQUENCE" if "批次衔接" in str(e) or "前序运行" in str(e) else "E-VAL-001"
+                raise AppError(code, str(e), 409, {"continue_from": continue_from, "scope": scope})
+            con.execute("COMMIT")
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+    return res
+
+
+def _start_fresh(con, *, year, ver, run_code, scope):
+    """普通运行：先提交运行占位行（status=1），再在独立事务中完成预检与投档。"""
+    snapshot_store.save_input_snapshot(con, year, ver)
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        busy = con.execute(
+            "SELECT run_id, run_code FROM sim_run WHERE year=? AND ver=? AND status=1",
+            (year, ver)).fetchone()
+        if busy:
+            raise AppError("E-RUN-BUSY", "同一数据版本已有运行在执行", 409,
+                           {"run_id": busy[0], "run_code": busy[1]})
+        repo.clear_run_details(con)
+        _archive_conflicting_run_code(con, run_code)
+        run_id = engine.new_run(con, year=year, ver=ver, run_code=run_code,
+                                oper=f"接口运行（range={scope}）", scope=scope)
+        con.execute(
+            "UPDATE sim_run SET status=1, started_at=datetime('now','localtime') WHERE run_id=?",
+            (run_id,))
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+
+    progress = _make_progress(con, run_id)
+    snapshot_store.write_progress(con, run_id, {
+        "stage": "queued", "batch": 0, "grad_no": 0, "vol_no": 0,
+        "plan_id": None, "admitted": 0, "rounds": 0, "note": "运行已创建，等待预检"})
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        res = engine.execute(con, run_id, progress=progress, prestarted=True)
+        con.execute("COMMIT")
+    except BaseException as e:
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass
+        # 回滚后把运行状态明确置为失败，防止残留 status=1
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute(
+                "UPDATE sim_run SET status=3, remark=?, finished_at=datetime('now','localtime')"
+                " WHERE run_id=?", (f"运行异常：{e}", run_id))
+            con.execute("COMMIT")
+        except Exception:
+            pass
+        snapshot_store.write_progress(con, run_id, {
+            "stage": "error", "batch": 0, "grad_no": 0, "vol_no": 0, "plan_id": None,
+            "admitted": 0, "rounds": 0, "note": f"运行异常：{e}"})
+        raise
+    return res
+
+
 def start(con: sqlite3.Connection, *, year: int, ver: int, run_code: str,
           scope: int = 0, continue_from: int | None = None) -> dict:
     with run_guard():
-        # 若为分批续跑，提前在锁内校验前序运行可用（可来自主库或历史快照）
         if continue_from is not None:
-            snapshot_store.ensure_queryable(con, continue_from)
-
-        if continue_from is not None:
-            with snapshot_store.open_run_conn(con, continue_from) as prev_con:
-                con.execute("BEGIN IMMEDIATE")
-                try:
-                    busy = con.execute(
-                        "SELECT run_id, run_code FROM sim_run WHERE year=? AND ver=? AND status=1",
-                        (year, ver)).fetchone()
-                    if busy:
-                        raise AppError("E-RUN-BUSY", "同一数据版本已有运行在执行", 409,
-                                       {"run_id": busy[0], "run_code": busy[1]})
-                    _archive_conflicting_run_code(con, run_code)
-                    try:
-                        res = engine.continue_run(
-                            con, year=year, ver=ver, run_code=run_code,
-                            scope=scope, prev_run_id=continue_from, prev_con=prev_con,
-                            oper=f"分批续跑（第{scope}批，接 R{continue_from}）",
-                        )
-                    except (RuntimeError, ValueError, LookupError) as e:
-                        raise AppError("E-RUN-SEQUENCE", str(e), 409,
-                                       {"continue_from": continue_from, "scope": scope})
-                    con.execute("COMMIT")
-                except BaseException:
-                    con.execute("ROLLBACK")
-                    raise
+            res = _start_continue(con, year=year, ver=ver, run_code=run_code,
+                                  scope=scope, continue_from=continue_from)
         else:
-            con.execute("BEGIN IMMEDIATE")
-            try:
-                # 先看有没有 in-flight 运行（status=1）；有则 409，不能清掉别人的现场。
-                busy = con.execute(
-                    "SELECT run_id, run_code FROM sim_run WHERE year=? AND ver=? AND status=1",
-                    (year, ver)).fetchone()
-                if busy:
-                    raise AppError("E-RUN-BUSY", "同一数据版本已有运行在执行", 409,
-                                   {"run_id": busy[0], "run_code": busy[1]})
-                # 只清三张明细表，保留 sim_run 历史记录；历史结果由 run_snapshots 独立保存。
-                repo.clear_run_details(con)
-                _archive_conflicting_run_code(con, run_code)
-                res = engine.run_engine(con, year=year, ver=ver, run_code=run_code,
-                                        oper=f"接口运行（range={scope}）", scope=scope)
-                con.execute("COMMIT")
-            except BaseException:
-                con.execute("ROLLBACK")
-                raise
+            res = _start_fresh(con, year=year, ver=ver, run_code=run_code, scope=scope)
 
         if res.get("ok"):
             snapshot_store.save_snapshot(con, res["run_id"])
@@ -133,24 +195,166 @@ def start(con: sqlite3.Connection, *, year: int, ver: int, run_code: str,
     return res
 
 
+def _copy_details(src_con: sqlite3.Connection, src_run_id: int,
+                  dst_con: sqlite3.Connection, dst_run_id: int) -> None:
+    adm = src_con.execute(
+        "SELECT student_id, plan_id, batch, grad_no, vol_no, seq_no, total_score, tie_no, admitted_at"
+        " FROM admission WHERE run_id=? ORDER BY plan_id, seq_no", (src_run_id,)).fetchall()
+    if adm:
+        dst_con.executemany(
+            "INSERT INTO admission (run_id, student_id, plan_id, batch, grad_no, vol_no,"
+            " seq_no, total_score, tie_no, admitted_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            [(dst_run_id, *r) for r in adm])
+    logs = src_con.execute(
+        "SELECT batch, grad_no, vol_no, plan_id, student_id, action, reason_code,"
+        " quota_before, quota_after, seq_no, created_at FROM bid_log WHERE run_id=? ORDER BY log_id",
+        (src_run_id,)).fetchall()
+    if logs:
+        dst_con.executemany(
+            "INSERT INTO bid_log (run_id, batch, grad_no, vol_no, plan_id, student_id,"
+            " action, reason_code, quota_before, quota_after, seq_no, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(dst_run_id, *r) for r in logs])
+    trs = src_con.execute(
+        "SELECT from_plan_id, to_plan_id, school_id, from_remain, amount, seq_no, created_at"
+        " FROM transfer_log WHERE run_id=? ORDER BY seq_no, from_plan_id", (src_run_id,)).fetchall()
+    if trs:
+        dst_con.executemany(
+            "INSERT INTO transfer_log (run_id, from_plan_id, to_plan_id, school_id,"
+            " from_remain, amount, seq_no, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            [(dst_run_id, *r) for r in trs])
+
+
+def _source_snapshot_path(con: sqlite3.Connection, run: dict) -> pathlib.Path | None:
+    p = snapshot_store.snapshot_db_path(con, run["run_id"])
+    if p is not None and p.exists():
+        return p
+    return None
+
+
 def rerun(con: sqlite3.Connection, run_id: int, run_code: str | None = None) -> dict:
+    """重跑：强制优先使用原运行快照作为输入；没有快照时退回主库并由引擎校验 data_hash。"""
     with run_guard():
         run = repo.get_run(con, run_id)
         if run["status"] != 2:
             raise AppError("E-RUN-STATE", "只能重跑已完成的运行", 409,
                            {"status": run["status"], "status_text": run["status_text"]})
+        orig = con.execute(
+            "SELECT year, ver, scope_batch, param_json FROM sim_run WHERE run_id=?",
+            (run_id,)).fetchone()
+        year, ver, scope, param_json = orig[0], orig[1], orig[2] or 0, orig[3]
+        code = run_code or _next_rerun_code(con, year, ver, run_id)
+
+        # 先提交新运行占位行，使 /runs/{id}/progress 在重跑期间也可读取
         con.execute("BEGIN IMMEDIATE")
         try:
-            code = run_code or _next_rerun_code(con, run["year"], run["ver"], run_id)
+            busy = con.execute(
+                "SELECT run_id, run_code FROM sim_run WHERE year=? AND ver=? AND status=1",
+                (year, ver)).fetchone()
+            if busy:
+                raise AppError("E-RUN-BUSY", "同一数据版本已有运行在执行", 409,
+                               {"run_id": busy[0], "run_code": busy[1]})
             _archive_conflicting_run_code(con, code)
-            res = engine.rerun(con, run_id, run_code=code)
+            main_id = engine.new_run(con, year=year, ver=ver, run_code=code,
+                                     oper=f"重跑自 R{run_id:02d}", mode=2, rerun_of=run_id,
+                                     param_json=param_json, scope=scope)
+            con.execute(
+                "UPDATE sim_run SET status=1, started_at=datetime('now','localtime') WHERE run_id=?",
+                (main_id,))
             con.execute("COMMIT")
         except BaseException:
             con.execute("ROLLBACK")
             raise
-        if res.get("ok"):
-            snapshot_store.save_snapshot(con, res["run_id"])
-            res["quota_summary"] = repo.quota_summary(con)
+
+        progress = _make_progress(con, main_id)
+        snapshot_store.write_progress(con, main_id, {
+            "stage": "queued", "batch": 0, "grad_no": 0, "vol_no": 0,
+            "plan_id": None, "admitted": 0, "rounds": 0, "note": "重跑已创建，读取原运行输入快照"})
+
+        src_path = _source_snapshot_path(con, run)
+        tmp_path = None
+        tmp_con = None
+        try:
+            if src_path is not None:
+                # 从原运行完整快照复制一份临时库执行，不触碰主库被修改后的基础数据
+                fd, tmp_name = tempfile.mkstemp(prefix=f"rerun_{main_id}_", suffix=".db")
+                tmp_path = pathlib.Path(tmp_name)
+                try:
+                    import os
+                    os.close(fd)
+                except Exception:
+                    pass
+                src = sqlite3.connect(f"file:{src_path.as_posix()}?mode=ro", uri=True)
+                try:
+                    dst = sqlite3.connect(tmp_path)
+                    try:
+                        src.backup(dst)
+                    finally:
+                        dst.close()
+                finally:
+                    src.close()
+                tmp_con = sqlite3.connect(tmp_path)
+                tmp_con.row_factory = sqlite3.Row
+                tmp_con.execute("PRAGMA foreign_keys = ON")
+                tmp_res = engine.rerun(
+                    tmp_con, run_id, run_code=f"TMP-{code}", progress=progress)
+                tmp_con.commit()
+                if not tmp_res.get("ok"):
+                    raise AppError("E-RUN-PRECHECK", "重跑预检未通过", 409,
+                                   {"run_id": main_id, "precheck": tmp_res.get("precheck")})
+                tmp_new_id = tmp_res["run_id"]
+                con.execute("BEGIN IMMEDIATE")
+                try:
+                    _copy_details(tmp_con, tmp_new_id, con, main_id)
+                    con.execute(
+                        "UPDATE sim_run SET status=2, finished_at=datetime('now','localtime'),"
+                        " remark=? WHERE run_id=?",
+                        (tmp_con.execute("SELECT remark FROM sim_run WHERE run_id=?",
+                                         (tmp_new_id,)).fetchone()[0], main_id))
+                    con.execute("COMMIT")
+                except BaseException:
+                    con.execute("ROLLBACK")
+                    raise
+                snapshot_store.save_snapshot_from_conn(tmp_con, tmp_new_id, con, main_id)
+                res = dict(tmp_res)
+                res["run_id"] = main_id
+                res["orig_run_id"] = run_id
+                res["quota_summary"] = repo.quota_summary(tmp_con)
+            else:
+                # 没有历史快照：只能在主库上重跑，引擎会严格校验 data_hash，不一致直接拒绝；
+            # 先移除占位行，避免 P-09 把占位行判成并行运行
+                con.execute("BEGIN IMMEDIATE")
+                try:
+                    con.execute("DELETE FROM sim_run WHERE run_id=?", (main_id,))
+                    res = engine.rerun(con, run_id, run_code=code, progress=progress)
+                    con.execute("COMMIT")
+                except BaseException:
+                    con.execute("ROLLBACK")
+                    raise
+                if res.get("ok"):
+                    snapshot_store.save_snapshot(con, res["run_id"])
+                    res["quota_summary"] = repo.quota_summary(con)
+        except BaseException as e:
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    "UPDATE sim_run SET status=3, remark=?, finished_at=datetime('now','localtime')"
+                    " WHERE run_id=? AND status=1", (f"重跑失败：{e}", main_id))
+                con.execute("COMMIT")
+            except Exception:
+                pass
+            snapshot_store.write_progress(con, main_id, {
+                "stage": "error", "batch": 0, "grad_no": 0, "vol_no": 0, "plan_id": None,
+                "admitted": 0, "rounds": 0, "note": f"重跑失败：{e}"})
+            raise
+        finally:
+            if tmp_con is not None:
+                tmp_con.close()
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
     if not res.get("ok"):
         raise AppError("E-RUN-PRECHECK", "重跑预检未通过", 409,
                        {"run_id": res.get("run_id"), "precheck": res.get("precheck")})

@@ -3,7 +3,7 @@
 《软件系统开发实践》课程设计。用四个批次、一条「梯度 → 志愿序号 → 分数」优先链和一次名额结转，
 模拟广州市公办普通高中的录取过程，并把任务书要求的五条系统约束 C1—C5 写成每次运行后自动执行的断言。
 
-**当前进度：阶段三（实现与集成）已完成并验收**。后端 42 个 `/api` 接口、Vue 3 前端 9 个页面（支持按批连续投档、历史快照回看、双口径名额统计与内置 S05/S03 滑档对照实验）、82 条自动化测试（含 S03/S11 专项、生成库切换与删除、批量原因码一致性）、Docker Compose 部署（前端 8080，后端宿主机 8001）与 15 万规模压测均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md` 与 `docs/验收记录.md`。
+**当前进度：阶段三（实现与集成）已完成，并按任务书与阶段一完成规则修复**。后端 43 个 `/api` 路径（59 个 HTTP 操作）、Vue 3 前端 12 个页面（新增结果查询、学校结果、初中结果；支持数据 CRUD、版本参数配置、按批连续投档、历史快照回看、输入快照重跑、四级统计、原因下钻与 CSV/XLSX 导出）、**93 条自动化测试**、Docker Compose 部署（前端 8080，后端宿主机 8001）与 15 万规模数据重建校验均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md` 与 `docs/验收记录.md`。
 
 - 规则来源：阶段一《需求与计划阶段说明书》第 3 章 72 条规则（编号 PL / GR / ZZ / TD / TF / JZ / TJ / YX / JY）
 - 技术基线：Python 3.12 + SQLite 3.40+（见阶段一表27）。Python 只负责轮次调度与判分，
@@ -30,7 +30,7 @@ python -m venv .venv
 & ".venv\Scripts\python.exe" engine\batch.py         # 跑一次完整投档
 & ".venv\Scripts\python.exe" scripts\compare_expect.py    # 与 manual_expect_v1.json 逐格对比，应零差异
 & ".venv\Scripts\python.exe" scripts\rerun_check.py      # 同快照重跑，四类结果应逐条一致
-& ".venv\Scripts\python.exe" -m pytest -q               # 全量测试应全绿（当前 82 条）
+& ".venv\Scripts\python.exe" -m pytest -p no:warnings tests backend\tests -q   # 全量测试应全绿（当前 93 条）
 ```
 
 ## 一键启动（Docker）
@@ -72,13 +72,13 @@ docker compose up -d --build   # 前端 http://localhost:8080，后端健康检�
 后端与全量测试：
 
 ```powershell
-& ".venv\Scripts\python.exe" -m pytest -q tests backend\tests   # 82 passed
+& ".venv\Scripts\python.exe" -m pytest -q tests backend\tests   # 93 passed（tests 43 + backend/tests 50）
 ```
 
 大数据、脏数据导入与滑档对照实验：
 
 ```powershell
-& ".venv\Scripts\python.exe" scripts\gen_bigdata.py --students 150000 --force
+& ".venv\Scripts\python.exe" scripts\gen_bigdata.py --out data\zk_big.db --students 150000 --schools 150 --juniors 500 --seed 2027 --base-l 500 --base-g1 650 --grad-step 40 --force
 & ".venv\Scripts\python.exe" scripts\stress_test.py       # 约 3 分钟，报告 docs/压测报告.md
 & ".venv\Scripts\python.exe" scripts\build_cases.py       # 26 项对照（含 S05/S03 调整志愿实测）
 & ".venv\Scripts\python.exe" scripts\import_data.py --kind student --file tests\fixtures\s11\s11_bad_score.csv
@@ -160,7 +160,8 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 
 - 参数：最低控制线 L=600，第一梯度线 G1=720，间隔 Δ=40，梯度档 K=⌈(G1−L)/Δ⌉=3（合计 4 档：
   ≥720 / 680—719 / 640—679 / 600—639）
-- 批次控制线：一批 650、二批 620、三批 600、四批 600；志愿上限 1 / 3 / 6 / 6
+- 批次门槛：一、二批取 `max(L, 计划控制线)`（计划未设置时取 L；小数据集 H1—H3 一批计划显式控制线 650、二批计划显式控制线 620），三、四批统一以 L=600 为门槛；`sys_version.ctrl_b1..b4` 仅作为生成默认值且默认等于 L，不再隐式抬高门槛。志愿上限 1 / 3 / 6 / 6。
+- 梯度参数支持任意合法档数：`L>0、G1>L、Δ>0、K=ceil((G1-L)/Δ)`，最后一档覆盖到 L；数据库 `ck_adm_grad` 只要求 `grad_no >= 1`。小数据集为 4 档（≥720 / 680—719 / 640—679 / 600—639）。
 - 四所高中：H1（自招，总 10）、H2、H3（各 10、8）、H4（四批，6）；两所初中 C1、C2
 - 16 名考生、11 条计划（1 自招 + 6 名额分配 + 3 三批统招 + 1 四批统招）、34 个初始名额、70 条志愿
 
@@ -168,9 +169,9 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 
 - `docs/01_需求与计划阶段说明书.docx`：业务规则 72 条、必测场景 S00—S12、未录取原因 N-01—N-10、技术基线表27
 - `docs/02_建模与预测试阶段说明书_V1.0.docx`：ER 图、十表全字段、三视图、导入校验、八段伪代码、16 人全轮次推演、人工预期规范
-- `docs/03_交接说明.md`：阶段二交接快照、接口契约、已知遗留
-- `docs/04_系统实现与集成说明书.md`：架构、接口、实现、部署与待确认项（当前状态以此为准）
-- `docs/阶段三变更说明.md`、`docs/验收记录.md`：阶段三变更与实测验收记录（后续同步见文末/补验节）
+- `docs/03_交接说明.md`：当前架构交接、接口/运行/快照口径、验证命令与当前限制
+- `docs/04_系统实现与集成说明书.md`：架构、接口、实现、部署、追溯矩阵与决策记录（当前状态以此为准）
+- `docs/阶段三变更说明.md`、`docs/验收记录.md`：阶段三变更与实测验收记录（含本轮修复补验节）
 
 ## 协作约定
 
@@ -182,5 +183,7 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 ## 已知遗留
 
 1. `bid_log` 只记录决策点，轨迹接口对缺失日志的志愿标 `evidence=derived`、余额给 `null`，不伪造。
-2. 控制台预检表把警告级 P-11（部分初中没有二批子计划）也显示为 `BLOCK`，实际 `blocking=[]`、不拦截运行，仅界面标签待修正。
+2. `data/case_slide.db` 为聚焦志愿顺序的最小案例库，仅保留 P-11 非阻塞警告（界面显示 WARN），不作为计划切分验收数据。
 3. 阶段二说明书封面与分工表中的成员姓名、学号待各组员人工补填。
+4. 本轮重建了 15 万库并完成预检（K=4，5 档，阻塞 0），未重新跑完整 15 万考生四批投档全流程计时；`docs/压测报告.md` 的历史计时对应旧生成库口径。
+5. 本机 `.venv` 未安装 `openpyxl`，XLSX 导出走标准库 zipfile 最小实现；如需复杂样式/公式可安装 openpyxl，接口与首行口径不变。

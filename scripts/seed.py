@@ -124,7 +124,7 @@ def main() -> int:
             " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, zz_rate, p2_rate, status, remark)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
             (YEAR, VER, BASE_L, BASE_G1, GRAD_STEP, GRAD_CNT,
-             CTRL[1], CTRL[2], CTRL[3], CTRL[4], 10, 50, "阶段二小数据集"),
+             BASE_L, BASE_L, BASE_L, BASE_L, 10, 50, "阶段二小数据集"),
         )
 
         con.executemany(
