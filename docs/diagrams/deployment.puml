@@ -17,17 +17,22 @@ node "宿主机（Windows / macOS / Linux）" {
     }
   }
   port "8080:80" as P1
-  port "8000:8000" as P2
+  port "8001:8000" as P2
 }
 
 cloud "浏览器" as B
 
 B --> P1 : http://localhost:8080
-B --> P2 : 直连 API（调试）
+B --> P2 : 直连 API（调试，宿主机 8001）
 P1 --> [反向代理 /api/ → backend:8000]
 [反向代理 /api/ → backend:8000] --> [uvicorn app.main:app :8000]
 [uvicorn app.main:app :8000] --> DATA
 [entrypoint.sh\ninit_db.py → seed.py → uvicorn] --> DATA : 首次启动建表/灌样例
+
+note right of P2
+  容器内 uvicorn 仍监听 8000；
+  宿主机映射为 8001，避免与本机直跑 uvicorn 的 8000 冲突
+end note
 
 note right of [entrypoint.sh\ninit_db.py → seed.py → uvicorn]
   初始化顺序固定：建表 → 灌 16 人样例 → 启动服务

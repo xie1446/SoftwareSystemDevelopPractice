@@ -3,7 +3,7 @@
 《软件系统开发实践》课程设计。用四个批次、一条「梯度 → 志愿序号 → 分数」优先链和一次名额结转，
 模拟广州市公办普通高中的录取过程，并把任务书要求的五条系统约束 C1—C5 写成每次运行后自动执行的断言。
 
-**当前进度：阶段三（实现与集成）已完成并验收**。后端 39 个 `/api` 接口、Vue 3 前端 9 个页面（支持按批连续投档、历史快照回看、双口径名额统计与内置 S05/S03 滑档对照实验）、82 条自动化测试（含 S03/S11 专项、生成库切换与删除、批量原因码一致性）、Docker Compose 编排与 15 万规模压测均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md` 与 `docs/验收记录.md`。
+**当前进度：阶段三（实现与集成）已完成并验收**。后端 42 个 `/api` 接口、Vue 3 前端 9 个页面（支持按批连续投档、历史快照回看、双口径名额统计与内置 S05/S03 滑档对照实验）、82 条自动化测试（含 S03/S11 专项、生成库切换与删除、批量原因码一致性）、Docker Compose 部署（前端 8080，后端宿主机 8001）与 15 万规模压测均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md` 与 `docs/验收记录.md`。
 
 - 规则来源：阶段一《需求与计划阶段说明书》第 3 章 72 条规则（编号 PL / GR / ZZ / TD / TF / JZ / TJ / YX / JY）
 - 技术基线：Python 3.12 + SQLite 3.40+（见阶段一表27）。Python 只负责轮次调度与判分，
@@ -11,7 +11,9 @@
 
 ## 环境要求
 
-- Python 3.12（本项目在 3.12.7 上验证，SQLite 3.45.3 随 Python 内置）
+- Python 3.12（本项目在 3.12.7 上验证，SQLite 3.45.3 随 Python 内置；本地运行测试/后端需要）
+- Node.js（仅本地前端开发与构建需要；Docker 构建由容器内 Node 22 完成，不依赖本机 Node）
+- Docker Desktop（使用容器部署时安装；已验证 Docker 29.10.2 / Docker Compose v5.8.1）
 - Git
 - 不需要装数据库服务：数据就是一个 `data/zk_sim.db` 文件
 
@@ -28,22 +30,24 @@ python -m venv .venv
 & ".venv\Scripts\python.exe" engine\batch.py         # 跑一次完整投档
 & ".venv\Scripts\python.exe" scripts\compare_expect.py    # 与 manual_expect_v1.json 逐格对比，应零差异
 & ".venv\Scripts\python.exe" scripts\rerun_check.py      # 同快照重跑，四类结果应逐条一致
-& ".venv\Scripts\python.exe" -m pytest -q               # 27 条测试应全绿
+& ".venv\Scripts\python.exe" -m pytest -q               # 全量测试应全绿（当前 82 条）
 ```
 
-## 一键启动
+## 一键启动（Docker）
 
-双击项目根目录的 **`启动系统.exe`**：
+先启动 Docker Desktop，再双击项目根目录的批处理脚本：
 
-- 自动检查 `.venv`、`backend/app/main.py`、`frontend/dist/index.html`；
-- 首次运行自动执行 `init_db.py` + `seed.py`（库已存在则跳过，不覆盖数据）；
-- 启动后端 8000，由后端同源托管 `frontend/dist`，不需要 npm 在 PATH 里；
-- 自动打开 `http://127.0.0.1:8000/`；
-- 关闭后端命令行窗口即可停止服务。
+- **`启动Docker部署.bat`**：检查 Docker 后进入 `deploy/` 执行 `docker compose up -d --build`，等待后端健康检查通过并自动打开 `http://localhost:8080`；
+- **`停止Docker部署.bat`**：执行 `docker compose down` 停止并移除容器，保留 `data/` 目录数据。
 
-如果修改了前端源码，先在 `frontend` 里执行 `npm run build` 刷新 `dist`；日常改代码仍可用 Vite 开发模式。
+当前容器端口映射：
 
-如果 exe 被安全软件拦截，可直接用下面的命令手动启动。
+- 前端入口：`http://localhost:8080`（nginx 托管前端构建产物，并将 `/api/` 反向代理到容器内 `backend:8000`）
+- 后端调试：`http://127.0.0.1:8001/api/health`（宿主机 8001 映射容器 8000；本机直接运行的 uvicorn 仍使用 8000）
+
+容器将项目根目录 `data/` 挂载到 `/app/data`；数据库已存在时不会覆盖，首次启动会自动执行 `init_db.py` + `seed.py`。修改源码后重新运行 `启动Docker部署.bat` 即会重建镜像；后端依赖默认使用清华 PyPI 镜像，可用 `--build-arg PIP_INDEX_URL=...` 覆盖。
+
+旧版 `启动系统.exe` 已移除，不再需要本机 Python/npm 启动界面。
 
 ## 阶段三：启动后端与前端
 
@@ -59,9 +63,10 @@ npm install
 npm run dev      # http://localhost:5173，/api 代理到 8000
 npm run build    # 产物 dist/，应零错误零告警
 
-# 容器（需 Docker）
+# 容器（需 Docker，Windows 也可直接双击 启动Docker部署.bat）
 cd deploy
-docker compose up --build   # 前端 http://localhost:8080
+docker compose up -d --build   # 前端 http://localhost:8080，后端健康检查 http://127.0.0.1:8001/api/health
+# 停止：docker compose down（或双击 停止Docker部署.bat）
 ```
 
 后端与全量测试：
@@ -137,11 +142,13 @@ docker compose up --build   # 前端 http://localhost:8080
 
 ```
 sql/schema.sql          建表脚本，唯一的表结构来源
-启动系统.exe            一键启动后端 + 前端并打开浏览器
-tools/                  启动器源码与编译脚本（不参与运行时）
+启动Docker部署.bat      一键构建并启动容器（健康检查后打开浏览器）
+停止Docker部署.bat      一键停止并移除容器（保留 data/ 数据）
+.dockerignore           排除 data/.venv/node_modules 等 Docker 构建上下文
+tools/                  旧版启动器源码与编译脚本（已停用；对应启动系统.exe 已删除，仅作历史保留）
 backend/                FastAPI 应用（routers → services → repositories / engine_adapter）
 frontend/               Vue 3 + Vite + TypeScript + Element Plus + ECharts
-deploy/                 Dockerfile.backend / Dockerfile.frontend / nginx.conf / docker-compose.yml
+deploy/                 Dockerfile.backend / Dockerfile.frontend / nginx.conf / docker-compose.yml / entrypoint.sh
 scripts/                一次性工具：建库、灌数、导入校验、人工预期比对、重跑比对、一键质检、大数据、压测、滑档案例
 engine/                 业务核心（额度、候选、投档、结转、断言、预检、原因码）
 tests/                  pytest 用例；人工预期在 tests/expect/（v1 主数据集 + s01/s02/s04/s07 四份专项）
@@ -161,7 +168,9 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 
 - `docs/01_需求与计划阶段说明书.docx`：业务规则 72 条、必测场景 S00—S12、未录取原因 N-01—N-10、技术基线表27
 - `docs/02_建模与预测试阶段说明书_V1.0.docx`：ER 图、十表全字段、三视图、导入校验、八段伪代码、16 人全轮次推演、人工预期规范
-- `docs/03_交接说明.md`：阶段三要接什么、接口契约、已知遗留
+- `docs/03_交接说明.md`：阶段二交接快照、接口契约、已知遗留
+- `docs/04_系统实现与集成说明书.md`：架构、接口、实现、部署与待确认项（当前状态以此为准）
+- `docs/阶段三变更说明.md`、`docs/验收记录.md`：阶段三变更与实测验收记录（后续同步见文末/补验节）
 
 ## 协作约定
 
@@ -173,5 +182,5 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 ## 已知遗留
 
 1. `bid_log` 只记录决策点，轨迹接口对缺失日志的志愿标 `evidence=derived`、余额给 `null`，不伪造。
-2. 本机未安装 Docker，`docker compose up` 未实测；容器文件已交付，需在有 Docker 的机器上补跑。
+2. 控制台预检表把警告级 P-11（部分初中没有二批子计划）也显示为 `BLOCK`，实际 `blocking=[]`、不拦截运行，仅界面标签待修正。
 3. 阶段二说明书封面与分工表中的成员姓名、学号待各组员人工补填。

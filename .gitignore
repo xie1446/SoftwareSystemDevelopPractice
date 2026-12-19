@@ -13,4 +13,6 @@ data/*.err
 data/*.csv
 data/*.pid
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .env

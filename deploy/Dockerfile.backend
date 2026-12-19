@@ -7,7 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY backend/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+# 默认使用国内 PyPI 镜像，避免构建容器直连 pypi.org 超时；可通过 --build-arg PIP_INDEX_URL=... 覆盖
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r /tmp/requirements.txt
 
 COPY backend /app/backend
 COPY engine /app/engine

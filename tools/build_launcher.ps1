@@ -1,4 +1,6 @@
-# 编译根目录的「启动系统.exe」。
+# 历史启动器源码：对应根目录「启动系统.exe」已于 2026-12-19 删除；
+# 当前启动方式为根目录「启动Docker部署.bat」/「停止Docker部署.bat」。
+# 原用途：编译根目录的「启动系统.exe」。
 # 依赖 Windows 自带的 .NET Framework 4.x 编译器，不需要安装额外工具。
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot

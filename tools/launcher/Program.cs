@@ -1,3 +1,5 @@
+// 历史启动器源码：对应根目录「启动系统.exe」已于 2026-12-19 删除；
+// 当前启动方式为根目录「启动Docker部署.bat」/「停止Docker部署.bat」。
 using System;
 using System.Diagnostics;
 using System.IO;
