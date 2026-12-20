@@ -2,7 +2,7 @@
 """候选集查询：每一轮投档，一条 SQL 捞出该轮全部候选人（对应说明书 4.4）。
 
 主流程按 (批次, 梯度档, 志愿序号) 查询，再按计划分组。候选条件：
-  1. 志愿指向该计划对应的高中，批次与志愿序号对得上，且志愿有效
+  1. 考生属于运行指定的年度和版本，志愿指向该计划对应的高中，批次与志愿序号对得上，且志愿有效
   2. 二批还要满足「考生所属初中 = 子计划的初中」
   3. 总分落在该梯度档区间内，且不低于计划控制线与最低控制线 L
   4. 本次运行里还没被录取（C1 一人一次的前置过滤）
@@ -23,7 +23,8 @@ SQL_ROUND = """
 SELECT s.student_id, s.total_score, s.tie_no, v.school_id, s.junior_id
   FROM student s
  CROSS JOIN volunteer v ON v.student_id = s.student_id
- WHERE s.total_score >= :lo
+ WHERE s.year = :year AND s.ver = :ver
+   AND s.total_score >= :lo
    AND (:hi IS NULL OR s.total_score <= :hi)
    AND NOT EXISTS (SELECT 1 FROM admission a
                     WHERE a.run_id = :run_id AND a.student_id = s.student_id)
@@ -32,11 +33,11 @@ SELECT s.student_id, s.total_score, s.tie_no, v.school_id, s.junior_id
 """
 
 
-def fetch_round_candidates(con, *, run_id, batch, grad_no, vol_no, plans_by_key,
+def fetch_round_candidates(con, *, run_id, year, ver, batch, grad_no, vol_no, plans_by_key,
                            base_l, base_g1, step):
     """同一轮每人至多一个志愿，分组后各计划仍保持分数与同分序号顺序。"""
     lo, hi = grad_bounds(grad_no, base_l, base_g1, step)
-    rows = con.execute(SQL_ROUND, dict(run_id=run_id, batch=batch, vol_no=vol_no,
+    rows = con.execute(SQL_ROUND, dict(run_id=run_id, year=year, ver=ver, batch=batch, vol_no=vol_no,
                                        lo=lo, hi=hi))
     grouped = {}
     for sid, score, tie, school, junior in rows:
@@ -56,7 +57,8 @@ SQL_CANDIDATE = """
 SELECT s.student_id, s.total_score, s.tie_no
   FROM volunteer v
   JOIN student  s ON s.student_id = v.student_id
- WHERE v.batch = :batch
+ WHERE s.year = :year AND s.ver = :ver
+   AND v.batch = :batch
    AND v.vol_no = :vol_no
    AND v.valid_flag = 1
    AND v.school_id = :school_id
@@ -121,6 +123,8 @@ def fetch_candidates(
     con: sqlite3.Connection,
     *,
     run_id: int,
+    year: int,
+    ver: int,
     batch: int,
     grad_no: int,
     vol_no: int,
@@ -135,7 +139,7 @@ def fetch_candidates(
     lo, hi = grad_bounds(grad_no, base_l, base_g1, step)
     rows = con.execute(
         SQL_CANDIDATE,
-        dict(run_id=run_id, batch=batch, vol_no=vol_no, school_id=school_id,
+        dict(run_id=run_id, year=year, ver=ver, batch=batch, vol_no=vol_no, school_id=school_id,
              lo=lo, hi=hi, ctrl_line=ctrl_line, base_l=base_l, junior_id=junior_id),
     ).fetchall()
     return [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
@@ -168,12 +172,12 @@ def main() -> int:
                                           school_id="H3", ctrl_line=620, junior_id="C1")),
         ]
         for title, kw in cases:
-            got = fetch_candidates(con, run_id=0, base_l=600, base_g1=720, step=40, **kw)
+            got = fetch_candidates(con, run_id=0, year=2027, ver=1, base_l=600, base_g1=720, step=40, **kw)
             names = " ".join(f"{c['student_id']}({c['total_score']})" for c in got) or "无"
             print(f"[ok  ] {title}: {len(got)} 人 -> {names}")
 
         # ---- 3. 验证排序键 ----
-        got = fetch_candidates(con, run_id=0, batch=2, grad_no=2, vol_no=1,
+        got = fetch_candidates(con, run_id=0, year=2027, ver=1, batch=2, grad_no=2, vol_no=1,
                               school_id="H1", ctrl_line=620, base_l=600,
                               base_g1=720, step=40, junior_id="C1")
         keys = [(c["total_score"], c["tie_no"]) for c in got]

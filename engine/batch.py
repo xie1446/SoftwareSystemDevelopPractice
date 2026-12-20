@@ -34,7 +34,8 @@ SELECT s.student_id, s.total_score, s.tie_no
   FROM zz_qualification z
   JOIN student  s ON s.student_id = z.student_id
   JOIN volunteer v ON v.student_id = s.student_id AND v.batch = 1 AND v.vol_no = 1
- WHERE z.school_id = :school_id
+ WHERE s.year = :year AND s.ver = :ver
+   AND z.school_id = :school_id
    AND z.qual_status = 1
    AND v.valid_flag = 1
    AND v.school_id = :school_id
@@ -128,7 +129,7 @@ def _completed_batches_from_run(scope: int, param_json: str | None) -> list[int]
     return []
 
 
-def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope, progress=None):
+def _run_scope_loop(con, run_id, *, year, ver, p, plans, by_batch, book, seq_map, scope, progress=None):
     """按指定 scope（0 完整；1-4 单批）推进投档与结转，返回 (本步轮次, 本步新增录取, 本步结转列表)。"""
     L, G1, STEP = p["L"], p["G1"], p["STEP"]
     bands = p["K"] + 1
@@ -149,7 +150,7 @@ def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope, pr
               plan_id=None, admitted=admitted, rounds=rounds)
         for pl in by_batch[1]:
             floor_line = effective_ctrl(1, pl["ctrl_line"], L)
-            rows = con.execute(ZZ_SQL, dict(school_id=pl["school_id"],
+            rows = con.execute(ZZ_SQL, dict(year=year, ver=ver, school_id=pl["school_id"],
                                             floor_line=floor_line)).fetchall()
             cands = [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
             if not cands:
@@ -194,7 +195,7 @@ def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope, pr
                     break
                 for k in range(1, BATCH_CAP[b] + 1):
                     grouped = fetch_round_candidates(
-                        con, run_id=run_id, batch=b, grad_no=g, vol_no=k,
+                        con, run_id=run_id, year=year, ver=ver, batch=b, grad_no=g, vol_no=k,
                         plans_by_key=plans_by_key, base_l=L, base_g1=G1, step=STEP)
                     # 沿用原计划顺序，保持录取流水和进度事件顺序一致。
                     for pl in by_batch[b]:
@@ -298,7 +299,7 @@ def execute(con, run_id, progress=None, prestarted=False):
         rounds, admitted, transfers = 0, 0, []
         for b in completed_batches:
             r_b, a_b, t_b = _run_scope_loop(
-                con, run_id, p=p, plans=plans, by_batch=by_batch,
+                con, run_id, year=year, ver=ver, p=p, plans=plans, by_batch=by_batch,
                 book=book, seq_map=seq_map, scope=b, progress=progress,
             )
             rounds += r_b
@@ -306,7 +307,7 @@ def execute(con, run_id, progress=None, prestarted=False):
             transfers.extend(t_b)
     else:
         rounds, admitted, transfers = _run_scope_loop(
-            con, run_id, p=p, plans=plans, by_batch=by_batch,
+            con, run_id, year=year, ver=ver, p=p, plans=plans, by_batch=by_batch,
             book=book, seq_map=seq_map, scope=scope, progress=progress,
         )
 
@@ -455,7 +456,7 @@ def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
         (run_id,))}
 
     rounds, batch_admitted, transfers = _run_scope_loop(
-        con, run_id, p=p, plans=plans, by_batch=by_batch,
+        con, run_id, year=year, ver=ver, p=p, plans=plans, by_batch=by_batch,
         book=book, seq_map=seq_map, scope=scope, progress=progress,
     )
 

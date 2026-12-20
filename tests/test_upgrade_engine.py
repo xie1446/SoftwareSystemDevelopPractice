@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from engine import batch, precheck
+from engine import batch, check, precheck
 from engine.batch import run_engine
 from engine.candidate import fetch_candidates, grad_bounds, grad_of, validate_params
 from scripts import gen_bigdata
@@ -195,3 +195,62 @@ def test_one_candidate_query_per_round(small_db):
         con.set_trace_callback(count_query)
         assert run_engine(con, year=2027, ver=1, run_code="round-count")["ok"]
     assert len(queries) == 4 * (3 + 6 + 6)
+
+
+@pytest.fixture
+def mixed_versions(small_db):
+    with closing(sqlite3.connect(small_db)) as con:
+        con.execute("PRAGMA foreign_keys = ON")
+        # 共用学校，分别建立同年度另一版本、另一年度同版本。
+        con.executemany(
+            "INSERT INTO sys_version (year, ver, base_l, base_g1, grad_step, grad_cnt,"
+            " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, status)"
+            " SELECT ?, ?, base_l, base_g1, grad_step, grad_cnt,"
+            " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, status FROM sys_version WHERE year=2027 AND ver=1",
+            [(2027, 2), (2028, 1)])
+        yield con
+
+
+@pytest.mark.parametrize("year, ver", [(2027, 2), (2028, 1)])
+def test_only_current_students_bid(mixed_versions, year, ver):
+    con = mixed_versions
+    # 保留自招资格与志愿，分别移走自招第一名和二、三、四批的考生。
+    con.execute("UPDATE student SET year=?, ver=? WHERE student_id IN ('K01','K03','K05','K15')",
+                (year, ver))
+    result = run_engine(con, year=2027, ver=1, run_code="only-current")
+    assert result["ok"]
+    assert con.execute("SELECT student_id FROM admission WHERE batch=1").fetchall() == [("K02",)]
+    assert not con.execute(
+        "SELECT student_id FROM bid_log WHERE student_id IN ('K01','K03','K05','K15')").fetchall()
+
+
+def test_shared_schools_across_versions(mixed_versions):
+    con = mixed_versions
+    # 两版计划指向同一高中，运行 V2 时只核对 V2 的名额和录取。
+    con.execute("INSERT INTO plan (year, ver, school_id, batch, category, junior_id, init_quota, ctrl_line)"
+                " SELECT year, 2, school_id, batch, category, junior_id, init_quota, ctrl_line FROM plan")
+    con.execute("UPDATE student SET ver=2 WHERE student_id='K01'")
+    result = run_engine(con, year=2027, ver=2, run_code="version-two")
+    assert result["ok"], result["checks"]
+    assert con.execute("SELECT student_id FROM admission").fetchall() == [("K01",)]
+
+
+@pytest.mark.parametrize("fault", [
+    "UPDATE student SET ver=2 WHERE student_id='K01'",
+    "UPDATE plan SET year=2028 WHERE batch=1",
+])
+def test_c3_rejects_wrong_version(mixed_versions, fault):
+    con = mixed_versions
+    result = run_engine(con, year=2027, ver=1, run_code="check-version")
+    assert result["ok"]
+    con.execute(fault)
+    assert not check.check_c3(con, result["run_id"]).ok
+
+
+def test_check_rejects_cross_version_transfer(mixed_versions):
+    con = mixed_versions
+    result = run_engine(con, year=2027, ver=1, run_code="transfer-version")
+    assert result["ok"]
+    con.execute("UPDATE plan SET ver=2 WHERE plan_id IN (SELECT from_plan_id FROM transfer_log)")
+    failed = {item.code for item in check.verify(con, result["run_id"]) if not item.ok}
+    assert {"C4-计划", "C4-学校"} <= failed

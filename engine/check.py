@@ -71,6 +71,7 @@ SELECT p.plan_id, p.school_id, p.batch, p.category, p.junior_id,
        IFNULL(tout.amt, 0) AS tout,
        IFNULL(adm.cnt,  0) AS adm
   FROM plan p
+  JOIN sim_run r ON r.run_id=:r AND r.year=p.year AND r.ver=p.ver
   LEFT JOIN (SELECT to_plan_id   AS pid, SUM(amount) AS amt
                FROM transfer_log WHERE run_id = :r GROUP BY to_plan_id)   tin  ON tin.pid  = p.plan_id
   LEFT JOIN (SELECT from_plan_id AS pid, SUM(amount) AS amt
@@ -122,6 +123,8 @@ def check_c2(con, run_id, led) -> Result:
 ADM_SQL = """
 SELECT a.student_id, a.batch, a.vol_no, a.plan_id, a.grad_no,
        a.total_score, a.tie_no,
+       r.year AS run_year, r.ver AS run_ver, s.year AS student_year, s.ver AS student_ver,
+       p.year AS plan_year, p.ver AS plan_ver,
        p.school_id, p.category, p.junior_id, p.ctrl_line,
        s.total_score AS s_score, s.tie_no AS s_tie, s.junior_id AS s_junior,
        v.vol_no AS v_no, v.valid_flag,
@@ -129,6 +132,7 @@ SELECT a.student_id, a.batch, a.vol_no, a.plan_id, a.grad_no,
        sv.base_l, sv.base_g1, sv.grad_step, sv.grad_cnt,
        sv.ctrl_b1, sv.ctrl_b2, sv.ctrl_b3, sv.ctrl_b4
   FROM admission a
+  JOIN sim_run     r  ON r.run_id = a.run_id
   JOIN plan        p  ON p.plan_id = a.plan_id
   JOIN student     s  ON s.student_id = a.student_id
   JOIN sys_version sv ON sv.year = p.year AND sv.ver = p.ver
@@ -148,6 +152,12 @@ def check_c3(con, run_id) -> Result:
     for r in rows:
         d = dict(r)
         tag = f"{d['student_id']}->{d['school_id']}-B{d['batch']}"
+        # 不在 JOIN 中过滤异常录取，否则错版记录会直接漏检。
+        scope = (d["run_year"], d["run_ver"])
+        if (d["student_year"], d["student_ver"]) != scope:
+            bad.append(f"{tag} 考生年度或版本与运行不一致")
+        if (d["plan_year"], d["plan_ver"]) != scope:
+            bad.append(f"{tag} 计划年度或版本与运行不一致")
         if d["v_no"] is None:
             bad.append(f"{tag} 无对应志愿")                       # 志愿不存在
             continue
@@ -176,7 +186,7 @@ def check_c3(con, run_id) -> Result:
         if (d["total_score"], d["tie_no"]) != (d["s_score"], d["s_tie"]):
             bad.append(f"{tag} 分数/同分序号快照与考生表不一致")
     ok = not bad
-    detail = (f"{len(rows)} 条录取：志愿有效、达线、资格与初中均合规" if ok else
+    detail = (f"{len(rows)} 条录取：年度和版本一致、志愿有效、达线、资格与初中均合规" if ok else
               f"{len(bad)} 处违规：" + "；".join(bad[:6]) + ("…" if len(bad) > 6 else ""))
     return Result("C3", "录取合法：对应有效志愿且满足资格与分数要求", ok, detail)
 
@@ -207,6 +217,9 @@ def check_c4(con, run_id, led) -> list[Result]:
     snap = {r["from_plan_id"]: dict(r) for r in _q(
         con, "SELECT from_plan_id, from_remain, amount FROM transfer_log WHERE run_id=?", (run_id,))}
     for pid, s in snap.items():
+        if pid not in led:
+            bad.append(f"结转来源计划 {pid} 不属于本次运行版本")
+            continue
         p = led[pid]
         if s["from_remain"] != p["booked"]:
             bad.append(f"计划 {pid} 结转快照余 {s['from_remain']}≠账面余 {p['booked']}")
@@ -243,11 +256,13 @@ def check_c4(con, run_id, led) -> list[Result]:
                  "SELECT COUNT(*) FROM transfer_log t"
                  " JOIN plan f ON f.plan_id = t.from_plan_id"
                  " JOIN plan o ON o.plan_id = t.to_plan_id"
-                 " WHERE t.run_id=? AND (f.school_id <> o.school_id"
+                 " JOIN sim_run r ON r.run_id = t.run_id"
+                 " WHERE t.run_id=? AND (f.year <> r.year OR f.ver <> r.ver"
+                 "   OR o.year <> r.year OR o.ver <> r.ver OR f.school_id <> o.school_id"
                  "   OR o.school_id <> t.school_id OR o.batch <> 3 OR f.batch NOT IN (1, 2))",
                  (run_id,))
     if cross:
-        bad_s.append(f"跨校/错目标结转 {cross} 条")
+        bad_s.append(f"跨版本/跨校/错目标结转 {cross} 条")
     ok = not bad_s
     detail = (f"{len(s_rows)} 所高中逐校平账，结转只在本校一、二批->本校三批" if ok else "；".join(bad_s[:6]))
     out.append(Result("C4-学校", "校级守恒：初始 + 转入 - 转出 = 录取 + 转出后余", ok, detail))
@@ -281,6 +296,7 @@ def check_c5(con, run_id, led) -> Result:
                SUM(p.init_quota+IFNULL(t.amt,0)-IFNULL(a.cnt,0)) AS remain,
                MIN(m.min_score)         AS min_score
           FROM plan p
+          JOIN sim_run r ON r.run_id=:r AND r.year=p.year AND r.ver=p.ver
           LEFT JOIN (SELECT to_plan_id pid, SUM(amount) amt FROM transfer_log
                       WHERE run_id=:r GROUP BY to_plan_id) t ON t.pid = p.plan_id
           LEFT JOIN (SELECT plan_id pid, COUNT(*) cnt FROM admission
@@ -292,8 +308,10 @@ def check_c5(con, run_id, led) -> Result:
     raw = {(r["school_id"], r["batch"]): dict(r) for r in rows}
 
     bad = []
-    for v in _q(con, "SELECT school_id, batch, plan_cnt, eff_quota, admitted, remain,"
-                     " min_score, last_student, last_score FROM v_result_summary"):
+    # 视图按年度、版本分组，只与本次运行的计划明细对账。
+    summary = _q(con, "SELECT v.* FROM v_result_summary v JOIN sim_run r"
+                      " ON r.year=v.year AND r.ver=v.ver WHERE r.run_id=?", (run_id,))
+    for v in summary:
         key = (v["school_id"], v["batch"])
         r = raw.get(key)
         if r is None:
@@ -311,12 +329,12 @@ def check_c5(con, run_id, led) -> Result:
                                          v["last_student"], v["last_score"])).fetchone()[0]
             if not hit:
                 bad.append(f"{key} 末位考生 {v['last_student']} 不在本组明细中")
-    if len(raw) != len(_q(con, "SELECT 1 FROM v_result_summary")):
-        bad.append("汇总行数少于明细分组数")
+    if len(raw) != len(summary):
+        bad.append("汇总行数与明细分组数不符")
 
     adm_rows = _one(con, "SELECT COUNT(*) FROM admission WHERE run_id=?", (run_id,))
-    sum_adm = _one(con, "SELECT IFNULL(SUM(admitted),0) FROM v_result_summary")
-    sum_eff = _one(con, "SELECT IFNULL(SUM(eff_quota),0) FROM v_result_summary")
+    sum_adm = _sum(summary, "admitted")
+    sum_eff = _sum(summary, "eff_quota")
     if sum_adm != adm_rows:
         bad.append(f"汇总录取 {sum_adm} ≠ 明细 {adm_rows}")
     if sum_eff != _sum(led.values(), "eff"):
