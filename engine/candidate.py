@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """候选集查询：每一轮投档，一条 SQL 捞出该轮全部候选人（对应说明书 4.4）。
 
-一个轮次 = (批次, 梯度档, 志愿序号, 计划)。候选条件：
+主流程按 (批次, 梯度档, 志愿序号) 查询，再按计划分组。候选条件：
   1. 志愿指向该计划对应的高中，批次与志愿序号对得上，且志愿有效
   2. 二批还要满足「考生所属初中 = 子计划的初中」
   3. 总分落在该梯度档区间内，且不低于计划控制线与最低控制线 L
@@ -16,6 +16,41 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DB_PATH = ROOT / "data" / "zk_sim.db"
+
+# 先筛选本梯度未录取考生，再按志愿主键定位唯一一条记录。
+# CROSS JOIN 固定 SQLite 的外层扫描，避免每个志愿序号都遍历整批志愿。
+SQL_ROUND = """
+SELECT s.student_id, s.total_score, s.tie_no, v.school_id, s.junior_id
+  FROM student s
+ CROSS JOIN volunteer v ON v.student_id = s.student_id
+ WHERE s.total_score >= :lo
+   AND (:hi IS NULL OR s.total_score <= :hi)
+   AND NOT EXISTS (SELECT 1 FROM admission a
+                    WHERE a.run_id = :run_id AND a.student_id = s.student_id)
+   AND v.batch = :batch AND v.vol_no = :vol_no AND v.valid_flag = 1
+ ORDER BY s.total_score DESC, s.tie_no ASC, s.student_id ASC
+"""
+
+
+def fetch_round_candidates(con, *, run_id, batch, grad_no, vol_no, plans_by_key,
+                           base_l, base_g1, step):
+    """同一轮每人至多一个志愿，分组后各计划仍保持分数与同分序号顺序。"""
+    lo, hi = grad_bounds(grad_no, base_l, base_g1, step)
+    rows = con.execute(SQL_ROUND, dict(run_id=run_id, batch=batch, vol_no=vol_no,
+                                       lo=lo, hi=hi))
+    grouped = {}
+    for sid, score, tie, school, junior in rows:
+        # 二批按初中隔离子计划，三四批只看高中和全市最低线。
+        plan = plans_by_key.get((school, junior if batch == 2 else None))
+        if plan is None:
+            continue
+        plan_id, ctrl_line = plan
+        if score < ctrl_line:
+            continue
+        grouped.setdefault(plan_id, []).append(
+            dict(student_id=sid, total_score=score, tie_no=tie))
+    return grouped
+
 
 SQL_CANDIDATE = """
 SELECT s.student_id, s.total_score, s.tie_no

@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
 
 from engine import check as check_mod                 # noqa: E402
 from engine import precheck, reason                   # noqa: E402
-from engine.candidate import fetch_candidates, grad_of, validate_params  # noqa: E402
+from engine.candidate import fetch_round_candidates, grad_of, validate_params  # noqa: E402
 from engine.quota import QuotaBook                        # noqa: E402
 from engine.transfer import run_transfer                  # noqa: E402
 
@@ -183,14 +183,22 @@ def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope, pr
         for b in batches:
             _emit(progress, stage="batch_start", batch=b, grad_no=0, vol_no=0,
                   plan_id=None, admitted=admitted, rounds=rounds)
+            # 预检保证同一批次的高中、初中组合唯一。只缓存本轮，下一志愿重新排除已录取者。
+            plans_by_key = {
+                (pl["school_id"], pl["junior_id"]):
+                    (pl["plan_id"], effective_ctrl(b, pl["ctrl_line"], L))
+                for pl in by_batch[b]
+            }
             for g in range(1, bands + 1):
+                if not plans_by_key:
+                    break
                 for k in range(1, BATCH_CAP[b] + 1):
+                    grouped = fetch_round_candidates(
+                        con, run_id=run_id, batch=b, grad_no=g, vol_no=k,
+                        plans_by_key=plans_by_key, base_l=L, base_g1=G1, step=STEP)
+                    # 沿用原计划顺序，保持录取流水和进度事件顺序一致。
                     for pl in by_batch[b]:
-                        eff_ctrl = effective_ctrl(b, pl["ctrl_line"], L)
-                        cands = fetch_candidates(
-                            con, run_id=run_id, batch=b, grad_no=g, vol_no=k,
-                            school_id=pl["school_id"], ctrl_line=eff_ctrl,
-                            base_l=L, base_g1=G1, step=STEP, junior_id=pl["junior_id"])
+                        cands = grouped.get(pl["plan_id"])
                         if not cands:
                             continue
                         if book.remain(pl["plan_id"]) <= 0:
