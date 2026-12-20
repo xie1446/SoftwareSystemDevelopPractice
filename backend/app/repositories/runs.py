@@ -116,20 +116,22 @@ def summary(con, run_id: int, *, school_id=None, batch=None) -> list[dict]:
         f" WHERE {' AND '.join(where)} ORDER BY s.school_id, s.batch", args))
 
 
-def details(con, run_id: int) -> list[dict]:
+def details(con, run_id: int, *, limit=-1, offset=0) -> list[dict]:
     return dicts(con.execute(
         "SELECT run_id, student_id, student_name, junior_name, batch, grad_no, vol_no,"
         " plan_id, school_id, school_name, category, junior_id, seq_no, total_score, tie_no"
-        " FROM v_bid_detail WHERE run_id=? ORDER BY batch, plan_id, seq_no", (run_id,)))
+        " FROM v_bid_detail WHERE run_id=? ORDER BY batch, plan_id, seq_no"
+        " LIMIT ? OFFSET ?", (run_id, limit, offset)))
 
 
-def unadmitted(con, run_id: int) -> list[dict]:
+def unadmitted(con, run_id: int, *, limit=-1, offset=0) -> list[dict]:
     return dicts(con.execute(
         "SELECT s.student_id, s.name AS student_name, s.junior_id, j.school_name AS junior_name,"
         " s.total_score, s.tie_no FROM student s JOIN school j ON j.school_id=s.junior_id"
         " JOIN sim_run r ON r.year=s.year AND r.ver=s.ver AND r.run_id=?"
         " WHERE NOT EXISTS (SELECT 1 FROM admission a WHERE a.run_id=r.run_id AND a.student_id=s.student_id)"
-        " ORDER BY s.total_score DESC, s.tie_no, s.student_id", (run_id,)))
+        " ORDER BY s.total_score DESC, s.tie_no, s.student_id LIMIT ? OFFSET ?",
+        (run_id, limit, offset)))
 
 
 def initial_quota(con, run_id: int) -> int:

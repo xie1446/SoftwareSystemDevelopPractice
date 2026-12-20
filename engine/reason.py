@@ -209,10 +209,12 @@ def judge_many(con, run_id: int, student_ids) -> dict:
         for i in range(0, len(pending), 500):
             chunk = pending[i:i + 500]
             marks = ",".join("?" * len(chunk))
-            for sid, junior_id, score in con.execute(
-                    f"SELECT student_id, junior_id, total_score FROM student"
-                    f" WHERE year=? AND ver=? AND student_id IN ({marks})", (year, ver, *chunk)):
-                students[sid] = (junior_id, score)
+            # 考生编号是全库主键。先按编号取本组，再校验版本，避免每组按版本扫描全体考生。
+            for sid, junior_id, score, stu_year, stu_ver in con.execute(
+                    "SELECT student_id, junior_id, total_score, year, ver FROM student"
+                    f" WHERE student_id IN ({marks})", chunk):
+                if (stu_year, stu_ver) == (year, ver):
+                    students[sid] = (junior_id, score)
             last_sid = None
             bmap = None
             last_batch = None

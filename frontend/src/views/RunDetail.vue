@@ -6,13 +6,28 @@ import { useAsync } from '../composables/useAsync'
 import PageState from '../components/PageState.vue'
 import Chart from '../components/Chart.vue'
 import type { EChartsOption } from 'echarts'
-import type { PlanRow, ResultData } from '../types'
+import type { Page, PlanRow, ResultData } from '../types'
 
 const route = useRoute()
 const router = useRouter()
 const runId = computed(() => Number(route.params.id))
 
-const result = useAsync(() => get<ResultData>(`/runs/${runId.value}/result`))
+const result = useAsync(() => get<ResultData>(`/runs/${runId.value}/result`, { include_lists: false }))
+// 两份名单独立翻页，切换运行时回到第一页。
+function useRoster(kind: 'details' | 'unadmitted') {
+  const page = ref(1)
+  const request = useAsync(() => get<Page<ResultData[typeof kind][number]>>(
+    `/runs/${runId.value}/result/${kind}`, { page: page.value, size: 50 }
+  ))
+  function load(next: number) {
+    page.value = next
+    void request.run()
+  }
+  return { ...request, page, load }
+}
+
+const admitted = useRoster('details')
+const unadmitted = useRoster('unadmitted')
 const overview = useAsync(() =>
   get<{ rate: number; reasons: Array<{ code: string; title: string; count: number }> }>(
     '/stats/overview',
@@ -118,6 +133,8 @@ function openExport(kind: string) {
 
 function loadAll() {
   void result.run()
+  admitted.load(1)
+  unadmitted.load(1)
   void overview.run()
   void planStats.run()
   void scoreDist.run()
@@ -166,7 +183,7 @@ onMounted(loadAll)
           <div class="metric">
             <div class="metric-label">录取人数</div>
             <div class="metric-value">{{ quotaSummary.admitted }}</div>
-            <div class="metric-sub">未录取 {{ result.data.value.unadmitted.length }} 人</div>
+            <div class="metric-sub">未录取 {{ unadmitted.data.value?.total ?? '—' }} 人</div>
           </div>
           <div class="metric highlight">
             <div class="metric-label">实际剩余名额</div>
@@ -282,43 +299,52 @@ onMounted(loadAll)
 
         <div class="section">
           <h3 class="section-title">录取明细</h3>
-          <el-table :data="result.data.value.details" size="small" max-height="420">
-            <el-table-column prop="batch" label="批次" width="70" />
-            <el-table-column prop="grad_no" label="梯度" width="70" />
-            <el-table-column prop="vol_no" label="志愿" width="70" />
-            <el-table-column label="计划" width="80">
-              <template #default="{ row }">
-                <router-link :to="`/plans/${row.plan_id}?run_id=${runId}`">{{ row.plan_id }}</router-link>
-              </template>
-            </el-table-column>
-            <el-table-column label="学校" width="90">
-              <template #default="{ row }">
-                <router-link :to="`/schools/${row.school_id}/result?run_id=${runId}&batch=${row.batch}`">
-                  {{ row.school_id }}
-                </router-link>
-              </template>
-            </el-table-column>
-            <el-table-column prop="student_id" label="考生" width="90" />
-            <el-table-column prop="student_name" label="姓名" width="100" />
-            <el-table-column prop="total_score" label="总分" width="80" />
-            <el-table-column prop="seq_no" label="顺序号" width="80" />
-            <el-table-column label="轨迹" width="90">
-              <template #default="{ row }">
-                <router-link :to="`/students/${row.student_id}/track?run_id=${runId}`">查看</router-link>
-              </template>
-            </el-table-column>
-          </el-table>
+          <PageState :loading="admitted.loading.value" :error="admitted.error.value">
+            <el-table :data="admitted.data.value?.items ?? []" size="small" max-height="420">
+              <el-table-column prop="batch" label="批次" width="70" />
+              <el-table-column prop="grad_no" label="梯度" width="70" />
+              <el-table-column prop="vol_no" label="志愿" width="70" />
+              <el-table-column label="计划" width="80">
+                <template #default="{ row }">
+                  <router-link :to="`/plans/${row.plan_id}?run_id=${runId}`">{{ row.plan_id }}</router-link>
+                </template>
+              </el-table-column>
+              <el-table-column label="学校" width="90">
+                <template #default="{ row }">
+                  <router-link :to="`/schools/${row.school_id}/result?run_id=${runId}&batch=${row.batch}`">
+                    {{ row.school_id }}
+                  </router-link>
+                </template>
+              </el-table-column>
+              <el-table-column prop="student_id" label="考生" width="90" />
+              <el-table-column prop="student_name" label="姓名" width="100" />
+              <el-table-column prop="total_score" label="总分" width="80" />
+              <el-table-column prop="seq_no" label="顺序号" width="80" />
+              <el-table-column label="轨迹" width="90">
+                <template #default="{ row }">
+                  <router-link :to="`/students/${row.student_id}/track?run_id=${runId}`">查看</router-link>
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-pagination v-if="admitted.data.value" :total="admitted.data.value.total"
+              :current-page="admitted.page.value" :page-size="50" layout="total, prev, pager, next, jumper"
+              @current-change="admitted.load" />
+          </PageState>
         </div>
 
         <div class="section">
           <h3 class="section-title">未录取</h3>
-          <el-empty v-if="!result.data.value.unadmitted.length" description="全部考生均有录取" />
-          <el-table v-else :data="result.data.value.unadmitted" size="small">
-            <el-table-column prop="student_id" label="考生" width="100" />
-            <el-table-column prop="student_name" label="姓名" width="120" />
-            <el-table-column prop="total_score" label="总分" width="90" />
-            <el-table-column prop="reason_code" label="主原因码" width="110" />
-          </el-table>
+          <PageState :loading="unadmitted.loading.value" :error="unadmitted.error.value">
+            <el-table :data="unadmitted.data.value?.items ?? []" size="small">
+              <el-table-column prop="student_id" label="考生" width="100" />
+              <el-table-column prop="student_name" label="姓名" width="120" />
+              <el-table-column prop="total_score" label="总分" width="90" />
+              <el-table-column prop="reason_code" label="主原因码" width="110" />
+            </el-table>
+            <el-pagination v-if="unadmitted.data.value" :total="unadmitted.data.value.total"
+              :current-page="unadmitted.page.value" :page-size="50" layout="total, prev, pager, next, jumper"
+              @current-change="unadmitted.load" />
+          </PageState>
         </div>
 
         <div class="section">

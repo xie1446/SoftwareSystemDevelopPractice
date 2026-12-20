@@ -76,3 +76,40 @@ def test_gradient_distribution_calculated_once(client, monkeypatch):
     assert data["gradient"] == data["gradient_items"]
     levels = client.get(f"/api/stats/levels?run_id={rid}").json()
     assert levels["plan"] == client.get(f"/api/stats/plans?run_id={rid}").json()["items"]
+
+
+def test_paged_rosters_match_full_result_and_history(client):
+    rid = run_once(client, "STEP", scope=1).json()["run_id"]
+    url = f"/api/runs/{rid}/result"
+    full = client.get(url).json()
+    brief = client.get(url, params={"include_lists": False}).json()
+    assert brief["summary"] == full["summary"]
+    assert brief["details"] == brief["unadmitted"] == []
+    assert run_once(client, "NEXT").status_code == 201
+    for kind in ("details", "unadmitted"):
+        rows = []
+        for page in range(1, 6):
+            data = client.get(f"{url}/{kind}?page={page}&size=4").json()
+            assert data["total"] == len(full[kind])
+            assert len(data["items"]) <= 4
+            rows.extend(data["items"])
+        assert data["items"] == []
+        assert rows == full[kind]
+
+
+def test_paged_reasons_exclude_students_from_other_versions(db_path):
+    import sqlite3
+    from contextlib import closing
+    import pytest
+    from engine import batch, reason
+
+    with closing(sqlite3.connect(db_path)) as con:
+        con.execute("INSERT INTO sys_version (year, ver, base_l, base_g1, grad_step, grad_cnt,"
+                    " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, status)"
+                    " SELECT year, 2, base_l, base_g1, grad_step, grad_cnt,"
+                    " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, status FROM sys_version WHERE ver=1")
+        con.execute("UPDATE student SET ver=2 WHERE student_id='K16'")
+        result = batch.run_engine(con, year=2027, ver=1, run_code="VERSION")
+        assert result["ok"]
+        with pytest.raises(LookupError):
+            reason.judge_many(con, result["run_id"], ["K16"])
