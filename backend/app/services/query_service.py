@@ -81,7 +81,7 @@ def _derive_reason(con, run, stu, vol, plan, grad, ver):
 def student_track(con: sqlite3.Connection, run_id: int, student_id: str) -> dict:
     run = snapshot_store.ensure_queryable(con, run_id)
     with snapshot_store.open_run_conn(con, run_id) as rcon:
-        stu = catalog_repo.get_student(rcon, student_id)
+        stu = catalog_repo.get_student(rcon, student_id, run=run)
         ver = catalog_repo.get_version(rcon, run["year"], run["ver"])
         grad = engine.grad_of(stu["total_score"], ver["base_l"], ver["base_g1"], ver["grad_step"])
         adm = first(rcon.execute(
@@ -183,8 +183,9 @@ def _display_plan_result(rows: list[dict], plan: dict) -> dict:
 
 
 def plan_admissions(con, run_id: int, plan_id: int) -> dict:
+    run = snapshot_store.ensure_queryable(con, run_id)
     with snapshot_store.open_run_conn(con, run_id) as rcon:
-        plan = catalog_repo.get_plan(rcon, plan_id)
+        plan = catalog_repo.get_plan(rcon, plan_id, run=run)
         rows = run_repo.plan_admissions(rcon, run_id, plan_id)
         # 同时补充计划级规模/余额信息，便于 PlanDetail 页面展示
         extra = rcon.execute(
@@ -310,15 +311,15 @@ def get_run(con, run_id: int) -> dict:
         with snapshot_store.open_run_conn(con, run_id) as rcon:
             data = {
                 "run": run,
-                "totals": run_repo.totals(rcon),
-                "quota_summary": run_repo.quota_summary(rcon),
+                "totals": run_repo.totals(rcon, run_id),
+                "quota_summary": run_repo.quota_summary(rcon, run_id),
                 "progress": run_repo.progress(rcon, run_id),
                 "checks": engine.verify(rcon, run_id),
             }
         return data
     return {
         "run": run,
-        "totals": run_repo.totals(con),
-        "quota_summary": run_repo.quota_summary(con),
+        "totals": run_repo.totals(con, run_id),
+        "quota_summary": run_repo.quota_summary(con, run_id),
         "progress": run_repo.progress(con, run_id),
     }

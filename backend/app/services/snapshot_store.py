@@ -154,7 +154,7 @@ def save_snapshot(con: sqlite3.Connection, run_id: int) -> dict | None:
         "SELECT COUNT(*), IFNULL(SUM(amount), 0) FROM transfer_log WHERE run_id=?",
         (run_id,),
     ).fetchone()
-    init_q = con.execute("SELECT IFNULL(SUM(init_quota), 0) FROM plan WHERE status=1").fetchone()[0]
+    init_q = run_repo.initial_quota(con, run_id)
     try:
         data_hash = con.execute(
             "SELECT data_hash FROM sys_version WHERE year=(SELECT year FROM sim_run WHERE run_id=?)"
@@ -202,7 +202,7 @@ def save_snapshot_from_conn(src_con: sqlite3.Connection, src_run_id: int,
         tr_cnt, tr_amt = sc.execute(
             "SELECT COUNT(*), IFNULL(SUM(amount), 0) FROM transfer_log WHERE run_id=?",
             (target_run_id,)).fetchone()
-        init_q = sc.execute("SELECT IFNULL(SUM(init_quota), 0) FROM plan WHERE status=1").fetchone()[0]
+        init_q = run_repo.initial_quota(sc, target_run_id)
         dh = sc.execute("SELECT data_hash FROM sys_version WHERE year=? AND ver=?",
                         tuple(target_con.execute("SELECT year, ver FROM sim_run WHERE run_id=?",
                                                  (target_run_id,)).fetchone())).fetchone()

@@ -41,9 +41,8 @@ def _collect(rcon, run: dict, run_id: int, kind: str):
     if kind == "summary":
         cols = ["year", "ver", "school_id", "batch", "plan_cnt", "eff_quota", "admitted",
                 "remain", "min_score", "last_student", "last_score"]
-        rows = rcon.execute(
-            f"SELECT {','.join(cols)} FROM v_result_summary ORDER BY school_id, batch").fetchall()
-        return cols, [list(r) for r in rows]
+        rows = run_repo.summary(rcon, run_id)
+        return cols, [[row[col] for col in cols] for row in rows]
     if kind == "details":
         cols = ["run_id", "student_id", "student_name", "junior_name", "batch", "grad_no",
                 "vol_no", "plan_id", "school_id", "school_name", "category", "junior_id",
@@ -71,7 +70,8 @@ def _collect(rcon, run: dict, run_id: int, kind: str):
             " a.plan_id, a.batch, a.vol_no, a.seq_no"
             " FROM student s LEFT JOIN admission a"
             "   ON a.student_id=s.student_id AND a.run_id=?"
-            " ORDER BY s.total_score DESC, s.tie_no, s.student_id", (run_id,)).fetchall()
+            " WHERE s.year=? AND s.ver=? ORDER BY s.total_score DESC, s.tie_no, s.student_id",
+            (run_id, run["year"], run["ver"])).fetchall()
         return cols, [list(r) for r in rows]
     if kind == "reasons":
         cols = ["student_id", "student_name", "junior_id", "total_score", "tie_no",

@@ -68,17 +68,19 @@ def _admissions(con, run_id):
         " WHERE a.run_id=?", (run_id,)))}
 
 
-def _students_map(con):
+def _students_map(con, run):
     return {r["student_id"]: r for r in dicts(con.execute(
         "SELECT s.student_id, s.name AS student_name, s.total_score, s.junior_id,"
-        " j.school_name AS junior_name FROM student s JOIN school j ON j.school_id = s.junior_id"))}
+        " j.school_name AS junior_name FROM student s JOIN school j ON j.school_id = s.junior_id"
+        " WHERE s.year=? AND s.ver=?", (run["year"], run["ver"])))}
 
 
-def _summary_map(con):
+def _summary_map(con, run):
     return {(r["school_id"], r["batch"]): r for r in dicts(con.execute(
         "SELECT s.school_id, sc.school_name, s.batch, s.plan_cnt, s.eff_quota, s.admitted,"
         " s.remain, s.min_score, s.last_student, s.last_score"
-        " FROM v_result_summary s JOIN school sc ON sc.school_id = s.school_id"))}
+        " FROM v_result_summary s JOIN school sc ON sc.school_id = s.school_id"
+        " WHERE s.year=? AND s.ver=?", (run["year"], run["ver"])))}
 
 
 def _check_volunteers(con, student_id, volunteers) -> list[dict]:
@@ -103,13 +105,13 @@ def _check_volunteers(con, student_id, volunteers) -> list[dict]:
 def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dict:
     base = snapshot_store.ensure_queryable(con, base_run_id)
     with snapshot_store.open_run_conn(con, base_run_id) as rcon:
-        stu = catalog_repo.get_student(rcon, student_id)
+        stu = catalog_repo.get_student(rcon, student_id, run=base)
         volunteers = _check_volunteers(rcon, student_id, volunteers)
 
         before_vols = _volunteers(rcon, student_id)
         before_adm = _admissions(rcon, base_run_id)
-        before_summary = _summary_map(rcon)
-        students = _students_map(rcon)
+        before_summary = _summary_map(rcon, base)
+        students = _students_map(rcon, base)
         before_reason = None if student_id in before_adm else engine.judge(rcon, base_run_id, student_id)
         before_unadm_reasons = {
             sid: engine.judge(rcon, base_run_id, sid)
@@ -142,7 +144,7 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
             raise AppError("E-RUN-PRECHECK", "实验运行预检未通过", 409,
                            {"precheck": res.get("precheck")})
         after_adm = _admissions(copy, res["run_id"])
-        after_summary = _summary_map(copy)
+        after_summary = _summary_map(copy, base)
         after_reason = None if student_id in after_adm else engine.judge(copy, res["run_id"], student_id)
         after_unadm_reasons = {
             sid: engine.judge(copy, res["run_id"], sid)

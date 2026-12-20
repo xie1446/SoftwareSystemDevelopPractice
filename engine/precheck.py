@@ -256,15 +256,14 @@ def run(con, *, year: int, ver: int, run_id: int) -> list[Item]:
     items.append(Item("P-04", "统招接收批次与计划关系合法", "阻塞", len(p04_rows), p04_rows))
 
     # P-05 志愿序号从 1 起连续且不超过批次上限
+    # 志愿本身没有版本字段，通过考生限定预检范围。
     add("P-05", "志愿序号连续", "阻塞",
-        "SELECT student_id, batch, COUNT(*) AS n, MAX(vol_no) AS m FROM volunteer"
-        " GROUP BY student_id, batch HAVING n <> m OR MIN(vol_no) <> 1",
-        ())
-    bad_cap = _rows(con, "SELECT student_id, batch, MAX(vol_no) FROM volunteer GROUP BY student_id, batch")
-    bad_cap = [r for r in bad_cap if r[1] in BATCH_CAP and r[2] > BATCH_CAP[r[1]]]
-    if bad_cap:
-        items[-1].rows += len(bad_cap)
-        items[-1].sample = (items[-1].sample + bad_cap)[:20]
+        "SELECT v.student_id, v.batch, COUNT(*) AS n, MAX(v.vol_no) AS m"
+        " FROM volunteer v JOIN student s ON s.student_id=v.student_id"
+        " WHERE s.year=? AND s.ver=? GROUP BY v.student_id, v.batch"
+        " HAVING n <> m OR MIN(v.vol_no) <> 1 OR m > CASE v.batch"
+        " WHEN 1 THEN ? WHEN 2 THEN ? WHEN 3 THEN ? WHEN 4 THEN ? END",
+        (year, ver, *[BATCH_CAP[b] for b in range(1, 5)]))
 
     # P-06 同分序号在同分内唯一
     add("P-06", "同分序号唯一", "阻塞",
@@ -274,9 +273,10 @@ def run(con, *, year: int, ver: int, run_id: int) -> list[Item]:
 
     # P-07 自招校内考核排名唯一
     add("P-07", "自招排名唯一", "阻塞",
-        "SELECT school_id, rank_no, COUNT(*) AS n FROM zz_qualification"
-        " GROUP BY school_id, rank_no HAVING n > 1",
-        ())
+        "SELECT z.school_id, z.rank_no, COUNT(*) AS n FROM zz_qualification z"
+        " JOIN student s ON s.student_id=z.student_id WHERE s.year=? AND s.ver=?"
+        " GROUP BY z.school_id, z.rank_no HAVING n > 1",
+        (year, ver))
 
     # P-08 余额表里不能留有历史明细
     add("P-08", "计划余额未被占用", "阻塞",

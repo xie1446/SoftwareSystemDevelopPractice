@@ -184,7 +184,7 @@ def start(con: sqlite3.Connection, *, year: int, ver: int, run_code: str,
 
         if res.get("ok"):
             snapshot_store.save_snapshot(con, res["run_id"])
-            res["quota_summary"] = repo.quota_summary(con)
+            res["quota_summary"] = repo.quota_summary(con, res["run_id"])
 
     if not res.get("ok"):
         blocking = [i for i in res.get("precheck", [])
@@ -319,7 +319,7 @@ def rerun(con: sqlite3.Connection, run_id: int, run_code: str | None = None) -> 
                 res = dict(tmp_res)
                 res["run_id"] = main_id
                 res["orig_run_id"] = run_id
-                res["quota_summary"] = repo.quota_summary(tmp_con)
+                res["quota_summary"] = repo.quota_summary(tmp_con, tmp_new_id)
             else:
                 # 没有历史快照：只能在主库上重跑，引擎会严格校验 data_hash，不一致直接拒绝；
             # 先移除占位行，避免 P-09 把占位行判成并行运行
@@ -333,7 +333,7 @@ def rerun(con: sqlite3.Connection, run_id: int, run_code: str | None = None) -> 
                     raise
                 if res.get("ok"):
                     snapshot_store.save_snapshot(con, res["run_id"])
-                    res["quota_summary"] = repo.quota_summary(con)
+                    res["quota_summary"] = repo.quota_summary(con, res["run_id"])
         except BaseException as e:
             try:
                 con.execute("BEGIN IMMEDIATE")
@@ -388,9 +388,9 @@ def result(con, run_id: int) -> dict:
         reason_codes = engine.judge_many(rcon, run_id, [u["student_id"] for u in unadm])
         for u in unadm:
             u["reason_code"] = reason_codes[u["student_id"]]
-        summary = repo.summary(rcon)
-        totals = repo.totals(rcon)
-        qsum = repo.quota_summary(rcon)
+        summary = repo.summary(rcon, run_id)
+        totals = repo.totals(rcon, run_id)
+        qsum = repo.quota_summary(rcon, run_id)
         chk = engine.verify(rcon, run_id)
     run["admitted"] = totals["admitted"]
     run["has_snapshot"] = snapshot_store.has_snapshot(con, run_id)

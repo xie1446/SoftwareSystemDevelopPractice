@@ -97,7 +97,7 @@ def list_plans(con, *, year: int, ver: int, school_id=None, batch=None) -> list[
     return dicts(con.execute(sql, args))
 
 
-def get_plan(con, plan_id: int) -> dict:
+def get_plan(con, plan_id: int, *, run=None) -> dict:
     row = first(con.execute(
         "SELECT q.*, s.school_name, j.school_name AS junior_name, p.ctrl_line, p.init_quota,"
         " p.parent_id, p.status, IFNULL(tout.amt, 0) AS transfer_out,"
@@ -107,7 +107,7 @@ def get_plan(con, plan_id: int) -> dict:
         " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout"
         "   ON tout.from_plan_id=q.plan_id"
         " WHERE q.plan_id=?", (plan_id,)))
-    if row is None:
+    if row is None or (run is not None and (row["year"], row["ver"]) != (run["year"], run["ver"])):
         raise AppError("E-NOT-FOUND", f"计划 {plan_id} 不存在", 404)
     return row
 
@@ -130,13 +130,13 @@ def list_students(con, *, year: int, ver: int, junior_id=None, keyword=None,
     return page_result(items, total, p, s)
 
 
-def get_student(con, student_id: str):
+def get_student(con, student_id: str, *, run=None):
     row = first(con.execute(
         "SELECT s.student_id, s.name, s.junior_id, j.school_name AS junior_name,"
         " s.total_score, s.tie_no, s.year, s.ver, s.status"
         " FROM student s JOIN school j ON j.school_id=s.junior_id WHERE s.student_id=?",
         (student_id,)))
-    if row is None:
+    if row is None or (run is not None and (row["year"], row["ver"]) != (run["year"], run["ver"])):
         raise AppError("E-NOT-FOUND", f"考生 {student_id} 不存在", 404)
     return row
 

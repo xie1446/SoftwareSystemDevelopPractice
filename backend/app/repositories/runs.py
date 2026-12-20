@@ -93,19 +93,27 @@ def clear_run_tables(con: sqlite3.Connection) -> None:
     con.execute("DELETE FROM sim_run")
 
 
-def summary(con) -> list[dict]:
+def summary(con, run_id: int, *, school_id=None, batch=None) -> list[dict]:
+    where = ["r.run_id=?"]
+    args = [run_id, run_id]
+    if school_id is not None:
+        where.append("s.school_id=?")
+        args.append(school_id)
+    if batch:
+        where.append("s.batch=?")
+        args.append(batch)
     return dicts(con.execute(
         "SELECT s.year, s.ver, s.school_id, s.batch, s.plan_cnt, s.eff_quota, s.admitted,"
         " s.remain, IFNULL(tout.amt, 0) AS transfer_out,"
         " s.remain - IFNULL(tout.amt, 0) AS actual_remain,"
         " s.min_score, s.last_student, s.last_score"
-        " FROM v_result_summary s"
+        " FROM v_result_summary s JOIN sim_run r ON r.year=s.year AND r.ver=s.ver"
         " LEFT JOIN ("
         "   SELECT p.school_id, p.batch, SUM(t.amount) AS amt"
         "     FROM transfer_log t JOIN plan p ON p.plan_id = t.from_plan_id"
-        "    GROUP BY p.school_id, p.batch"
+        "    WHERE t.run_id=? GROUP BY p.school_id, p.batch"
         " ) tout ON tout.school_id = s.school_id AND tout.batch = s.batch"
-        " ORDER BY s.school_id, s.batch"))
+        f" WHERE {' AND '.join(where)} ORDER BY s.school_id, s.batch", args))
 
 
 def details(con, run_id: int) -> list[dict]:
@@ -119,24 +127,31 @@ def unadmitted(con, run_id: int) -> list[dict]:
     return dicts(con.execute(
         "SELECT s.student_id, s.name AS student_name, s.junior_id, j.school_name AS junior_name,"
         " s.total_score, s.tie_no FROM student s JOIN school j ON j.school_id=s.junior_id"
-        " WHERE NOT EXISTS (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)"
+        " JOIN sim_run r ON r.year=s.year AND r.ver=s.ver AND r.run_id=?"
+        " WHERE NOT EXISTS (SELECT 1 FROM admission a WHERE a.run_id=r.run_id AND a.student_id=s.student_id)"
         " ORDER BY s.total_score DESC, s.tie_no, s.student_id", (run_id,)))
 
 
-def totals(con) -> dict:
-    r = first(con.execute(
-        "SELECT IFNULL(SUM(plan_cnt),0) AS plans, IFNULL(SUM(eff_quota),0) AS eff,"
-        " IFNULL(SUM(admitted),0) AS admitted, IFNULL(SUM(remain),0) AS remain"
-        " FROM v_result_summary"))
-    init = first(con.execute("SELECT IFNULL(SUM(init_quota),0) AS n FROM plan"))["n"]
-    tin = first(con.execute("SELECT IFNULL(SUM(amount),0) AS n FROM transfer_log"))["n"]
-    return {"plans": r["plans"], "init": init, "tin": tin, "eff": r["eff"],
-            "admitted": r["admitted"], "remain": r["remain"]}
+def initial_quota(con, run_id: int) -> int:
+    return con.execute(
+        "SELECT IFNULL(SUM(p.init_quota),0) FROM plan p"
+        " JOIN sim_run r ON r.year=p.year AND r.ver=p.ver"
+        " WHERE r.run_id=? AND p.status=1", (run_id,)).fetchone()[0]
 
 
-def quota_summary(con) -> dict:
+def totals(con, run_id: int) -> dict:
+    # 运行快照中可能包含多版计划，不能直接汇总整张视图。
+    return first(con.execute(
+        "SELECT COUNT(*) AS plans, IFNULL(SUM(q.init_quota),0) AS init,"
+        " IFNULL(SUM(q.transfer_in),0) AS tin, IFNULL(SUM(q.eff_quota),0) AS eff,"
+        " IFNULL(SUM(q.admitted),0) AS admitted, IFNULL(SUM(q.remain),0) AS remain"
+        " FROM v_plan_quota q JOIN sim_run r ON r.year=q.year AND r.ver=q.ver"
+        " WHERE r.run_id=?", (run_id,)))
+
+
+def quota_summary(con, run_id: int) -> dict:
     """双口径名额汇总：区分账面余额（含已转出）与实际最终剩余名额（扣除已转出）。"""
-    t = totals(con)
+    t = totals(con, run_id)
     tout = t["tin"]
     actual_remain = t["remain"] - tout
     eff = t["eff"]
@@ -177,30 +192,17 @@ def plan_admissions(con, run_id: int, plan_id: int) -> list[dict]:
 
 
 def school_result(con, run_id: int, school_id: str, batch=None) -> dict:
-    where = ["s.school_id=?"]
-    args: list = [school_id]
-    if batch:
-        where.append("s.batch=?")
-        args.append(batch)
-    summary_rows = dicts(con.execute(
-        "SELECT s.*, IFNULL(tout.amt, 0) AS transfer_out,"
-        " s.remain - IFNULL(tout.amt, 0) AS actual_remain"
-        " FROM v_result_summary s"
-        " LEFT JOIN ("
-        "   SELECT p.school_id, p.batch, SUM(t.amount) AS amt"
-        "     FROM transfer_log t JOIN plan p ON p.plan_id = t.from_plan_id"
-        "    GROUP BY p.school_id, p.batch"
-        " ) tout ON tout.school_id = s.school_id AND tout.batch = s.batch"
-        f" WHERE {' AND '.join(where)} ORDER BY s.batch", args))
+    summary_rows = summary(con, run_id, school_id=school_id, batch=batch)
     plan_rows = dicts(con.execute(
         "SELECT q.*, j.school_name AS junior_name,"
         " IFNULL(tout.amt, 0) AS transfer_out,"
         " q.remain - IFNULL(tout.amt, 0) AS actual_remain"
         " FROM v_plan_quota q"
         " LEFT JOIN school j ON j.school_id=q.junior_id"
-        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout"
+        " JOIN sim_run r ON r.year=q.year AND r.ver=q.ver AND r.run_id=?"
+        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log WHERE run_id=? GROUP BY from_plan_id) tout"
         "   ON tout.from_plan_id=q.plan_id"
-        " WHERE q.school_id=? ORDER BY q.batch, q.plan_id", (school_id,)))
+        " WHERE q.school_id=? ORDER BY q.batch, q.plan_id", (run_id, run_id, school_id)))
     return {"school_id": school_id, "summary": summary_rows, "plans": plan_rows}
 
 
@@ -210,9 +212,10 @@ def junior_result(con, run_id: int, junior_id: str) -> dict:
         " IFNULL(tout.amt, 0) AS transfer_out,"
         " q.remain - IFNULL(tout.amt, 0) AS actual_remain"
         " FROM v_plan_quota q JOIN school s ON s.school_id=q.school_id"
-        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout"
+        " JOIN sim_run r ON r.year=q.year AND r.ver=q.ver AND r.run_id=?"
+        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log WHERE run_id=? GROUP BY from_plan_id) tout"
         "   ON tout.from_plan_id=q.plan_id"
-        " WHERE q.batch=2 AND q.junior_id=? ORDER BY q.school_id", (junior_id,)))
+        " WHERE q.batch=2 AND q.junior_id=? ORDER BY q.school_id", (run_id, run_id, junior_id)))
     for r in rows:
         r["admissions"] = plan_admissions(con, run_id, r["plan_id"])
     return {"junior_id": junior_id, "plans": rows}

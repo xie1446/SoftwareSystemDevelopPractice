@@ -2,6 +2,7 @@
 """统计仓储：总览、计划明细（含最低分/末位考生）、分数/梯度分布、倒挂、原因下钻。"""
 from __future__ import annotations
 
+from . import runs
 from .base import dicts, first
 
 PLAN_EXTRA_SQL = """
@@ -44,6 +45,7 @@ def plan_stats(con, run_id: int) -> list[dict]:
                l.total_score AS last_score, l.vol_no AS last_vol_no,
                l.tie_no AS last_tie_no, l.grad_no AS last_grad_no, l.seq_no AS last_seq_no
           FROM v_plan_quota q JOIN school s ON s.school_id=q.school_id
+          JOIN sim_run r ON r.year=q.year AND r.ver=q.ver AND r.run_id=?
           LEFT JOIN school j ON j.school_id=q.junior_id
           LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log
                       WHERE run_id=? GROUP BY from_plan_id) tout
@@ -53,7 +55,7 @@ def plan_stats(con, run_id: int) -> list[dict]:
           LEFT JOIN student st ON st.student_id=l.student_id
          ORDER BY q.batch, q.school_id, q.plan_id
     """
-    rows = dicts(con.execute(sql, (run_id, run_id)))
+    rows = dicts(con.execute(sql, (run_id, run_id, run_id)))
     for r in rows:
         r["_admitted_for_display"] = r["admitted"]
         _fill_plan_display(r)
@@ -61,39 +63,14 @@ def plan_stats(con, run_id: int) -> list[dict]:
 
 
 def overview(con, run_id: int) -> dict:
-    t = first(con.execute(
-        "SELECT IFNULL(SUM(plan_cnt),0) AS plans, IFNULL(SUM(eff_quota),0) AS eff,"
-        " IFNULL(SUM(admitted),0) AS admitted, IFNULL(SUM(remain),0) AS remain"
-        " FROM v_result_summary")) or {}
-    init = first(con.execute("SELECT IFNULL(SUM(init_quota),0) AS n FROM plan"))["n"]
-    transfer_out = first(con.execute(
-        "SELECT IFNULL(SUM(amount),0) AS n FROM transfer_log WHERE run_id=?",
-        (run_id,)))["n"]
-    students = first(con.execute("SELECT COUNT(*) AS n FROM student"))["n"]
-    unadm = first(con.execute(
-        "SELECT COUNT(*) AS n FROM student s WHERE NOT EXISTS"
-        " (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)",
-        (run_id,)))["n"]
-    eff = t["eff"] or 0
-    admitted = t["admitted"] or 0
-    booked_remain = t["remain"] or 0
-    actual_remain = booked_remain - transfer_out
-    return {
-        "plans": t["plans"] or 0,
-        "init_quota": init,
-        "transfer_in": transfer_out,
-        "transfer_out": transfer_out,
-        "eff_quota": eff,
-        "admitted": admitted,
-        "remain": booked_remain,
-        "booked_remain": booked_remain,
-        "actual_remain": actual_remain,
-        "rate": round(admitted / eff, 4) if eff else 0,
-        "actual_rate": round(admitted / init, 4) if init else 0,
-        "students": students,
-        "unadmitted": unadm,
-        "admit_rate": round((students - unadm) / students, 4) if students else 0,
-    }
+    data = runs.quota_summary(con, run_id)
+    students = con.execute(
+        "SELECT COUNT(*) FROM student s JOIN sim_run r ON r.year=s.year AND r.ver=s.ver"
+        " WHERE r.run_id=?", (run_id,)).fetchone()[0]
+    data.update(remain=data["booked_remain"], students=students,
+                unadmitted=students - data["admitted"],
+                admit_rate=round(data["admitted"] / students, 4) if students else 0)
+    return data
 
 
 def score_buckets(con, run_id: int, bucket: int = 10) -> list[dict]:
@@ -102,7 +79,8 @@ def score_buckets(con, run_id: int, bucket: int = 10) -> list[dict]:
         " FROM admission WHERE run_id=? GROUP BY b", (run_id,)))}
     una = {r["b"]: r["n"] for r in dicts(con.execute(
         f"SELECT (s.total_score/{bucket})*{bucket} AS b, COUNT(*) AS n FROM student s"
-        " WHERE NOT EXISTS (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)"
+        " JOIN sim_run r ON r.year=s.year AND r.ver=s.ver AND r.run_id=?"
+        " WHERE NOT EXISTS (SELECT 1 FROM admission a WHERE a.run_id=r.run_id AND a.student_id=s.student_id)"
         " GROUP BY b", (run_id,)))}
     out = []
     for b in sorted(set(adm) | set(una)):
@@ -127,8 +105,9 @@ def gradient_buckets(con, run_id: int, base_l: int, base_g1: int, step: int, k: 
             f"SELECT COUNT(*) AS n FROM admission a JOIN student s ON s.student_id=a.student_id"
             f" WHERE a.run_id=? AND {where}", (run_id, *args)))["n"]
         una = first(con.execute(
-            f"SELECT COUNT(*) AS n FROM student s WHERE {where} AND NOT EXISTS"
-            " (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)",
+            "SELECT COUNT(*) AS n FROM student s JOIN sim_run r ON r.year=s.year AND r.ver=s.ver"
+            f" WHERE {where} AND r.run_id=? AND NOT EXISTS"
+            " (SELECT 1 FROM admission a WHERE a.run_id=r.run_id AND a.student_id=s.student_id)",
             (*args, run_id)))["n"]
         out.append({"grad_no": g, "label": label, "low": lo, "high": hi,
                     "admitted": adm, "unadmitted": una})
@@ -199,5 +178,6 @@ def reason_counts(con, run_id: int) -> list[dict]:
     return dicts(con.execute(
         "SELECT s.student_id, s.name AS student_name, s.junior_id, s.total_score, s.tie_no"
         " FROM student s"
-        " WHERE NOT EXISTS (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)"
+        " JOIN sim_run r ON r.year=s.year AND r.ver=s.ver AND r.run_id=?"
+        " WHERE NOT EXISTS (SELECT 1 FROM admission a WHERE a.run_id=r.run_id AND a.student_id=s.student_id)"
         " ORDER BY s.student_id", (run_id,)))

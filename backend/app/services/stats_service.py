@@ -6,6 +6,7 @@ import sqlite3
 from collections import Counter
 
 from .. import engine_adapter as engine
+from ..repositories import runs as run_repo
 from ..repositories import stats as repo
 from ..repositories import catalog as catalog_repo
 from . import snapshot_store
@@ -138,11 +139,8 @@ def four_level_stats(con, run_id: int) -> dict:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
         plan_rows = repo.plan_stats(rcon, run_id)
         # 学校×批次：末位考生取 v_result_summary 中按实际投档日志重算的字段
-        batch_summary = {}
-        for s in rcon.execute(
-                "SELECT school_id, batch, min_score, last_student, last_score FROM v_result_summary"
-                ).fetchall():
-            batch_summary[(s["school_id"], s["batch"])] = dict(s)
+        batch_summary = {(row["school_id"], row["batch"]): row
+                         for row in run_repo.summary(rcon, run_id)}
 
         def build(keys, *, with_batch_last=False):
             items = []
