@@ -246,3 +246,31 @@ def test_rerun_uses_original_snapshot_and_progress_readable(client, db_path):
     assert body["current_vol"] == 2 and body["current_quota_before"] == 4
     assert body["current_quota_after"] == 3 and body["current_remain"] == 3
     assert body["status"] == 1
+
+def test_first_gradient_preview_and_save(client, db_path):
+    url = "/api/meta/versions/2027/1"
+    before = client.get(url).json()
+    # 16 人取第 2 名，边界同分时两人都应进入第一档。
+    with sqlite3.connect(db_path) as con:
+        con.execute("UPDATE student SET total_score=722 WHERE student_id='K02'")
+    data = client.get(url + "/first-gradient").json()
+    assert data == {"base_g1": 722, "students": 16, "target": 2, "included": 3}
+    assert client.get(url).json() == before
+    saved = client.put(url, json={"base_g1": data["base_g1"], "grad_cnt": 4})
+    assert saved.status_code == 200
+    assert client.get(url).json()["base_g1"] == 722
+    assert run_once(client, "AUTO-G1").status_code == 201
+
+
+def test_first_gradient_empty_and_single_student(client, db_path):
+    with sqlite3.connect(db_path) as con:
+        con.execute(
+            "INSERT INTO sys_version (year, ver, base_l, base_g1, grad_step, grad_cnt,"
+            " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, status)"
+            " SELECT year, 2, base_l, base_g1, grad_step, grad_cnt,"
+            " ctrl_b1, ctrl_b2, ctrl_b3, ctrl_b4, status FROM sys_version WHERE ver=1")
+    url = "/api/meta/versions/2027/2/first-gradient"
+    assert client.get(url).status_code == 400
+    with sqlite3.connect(db_path) as con:
+        con.execute("UPDATE student SET ver=2 WHERE student_id='K05'")
+    assert client.get(url).json() == {"base_g1": 682, "students": 1, "target": 1, "included": 1}

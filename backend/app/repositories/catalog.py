@@ -170,6 +170,13 @@ def list_versions(con) -> list[dict]:
         " FROM sys_version ORDER BY year DESC, ver DESC"))
 
 
+def score_counts(con, year: int, ver: int):
+    """按分数从高到低统计人数，复用考生表的年度、版本、分数索引。"""
+    return con.execute(
+        "SELECT total_score, COUNT(*) FROM student WHERE year=? AND ver=?"
+        " GROUP BY total_score ORDER BY total_score DESC", (year, ver)).fetchall()
+
+
 def get_version(con, year: int, ver: int) -> dict:
     row = first(con.execute("SELECT * FROM sys_version WHERE year=? AND ver=?", (year, ver)))
     if row is None:
