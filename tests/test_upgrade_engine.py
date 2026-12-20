@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 import pytest
 
-from engine import precheck
+from engine import batch, precheck
 from engine.batch import run_engine
-from engine.candidate import grad_bounds, grad_of, validate_params
+from engine.candidate import fetch_candidates, grad_bounds, grad_of, validate_params
 from scripts import gen_bigdata
 
 
@@ -161,3 +162,36 @@ def test_ctrl_b_fields_do_not_raise_plan_threshold(small_db):
         assert adm1 == adm2
     finally:
         con.close()
+
+def test_round_candidates_match_per_plan_queries(small_db, monkeypatch):
+    # 在实际投档的每一轮写入前，用原单计划查询逐项核对名单和先后顺序。
+    fetch_round = batch.fetch_round_candidates
+
+    def compare(con, *, plans_by_key, **params):
+        grouped = fetch_round(con, plans_by_key=plans_by_key, **params)
+        expected = {}
+        for (school, junior), (plan_id, ctrl) in plans_by_key.items():
+            rows = fetch_candidates(con, school_id=school, junior_id=junior,
+                                    ctrl_line=ctrl, **params)
+            if rows:
+                expected[plan_id] = rows
+        assert grouped == expected
+        return grouped
+
+    monkeypatch.setattr(batch, "fetch_round_candidates", compare)
+    with closing(sqlite3.connect(small_db)) as con:
+        assert run_engine(con, year=2027, ver=1, run_code="round-order")["ok"]
+
+
+def test_one_candidate_query_per_round(small_db):
+    # 样例有四个梯度，二至四批各有 3、6、6 个志愿，查询次数与计划数无关。
+    queries = []
+
+    def count_query(sql):
+        if "NOT EXISTS" in sql and "admission a" in sql and "volunteer v" in sql:
+            queries.append(sql)
+
+    with closing(sqlite3.connect(small_db)) as con:
+        con.set_trace_callback(count_query)
+        assert run_engine(con, year=2027, ver=1, run_code="round-count")["ok"]
+    assert len(queries) == 4 * (3 + 6 + 6)
