@@ -17,13 +17,22 @@ from engine.quota import QuotaBook
 
 def run_transfer(con: sqlite3.Connection, run_id: int, book: QuotaBook,
                  plans: list[dict]) -> list[dict]:
-    target = {p["school_id"]: p for p in plans if p["batch"] == 3}
+    # 一次遍历建好各校的转出清单和接收计划，四批不参与结转。
+    target = {}
+    sources_by_school: dict[str, list[dict]] = {}
+    for plan in plans:
+        school_id = plan["school_id"]
+        if plan["batch"] == 3:
+            target[school_id] = plan
+        elif plan["batch"] in (1, 2):
+            sources_by_school.setdefault(school_id, []).append(plan)
+
     done: list[dict] = []
 
     for school_id in sorted(target):
         tgt = target[school_id]
         sources = sorted(
-            (p for p in plans if p["school_id"] == school_id and p["batch"] in (1, 2)),
+            sources_by_school.get(school_id, []),
             key=lambda p: (p["batch"], p["plan_id"]),
         )
         seq = 0

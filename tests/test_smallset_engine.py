@@ -79,3 +79,33 @@ def test_manual_expect_self_check():
         assert p["eff"] == p["init"] + p["in"], f"{p['plan']} 有效名额不等于初始 + 转入"
         assert p["remain"] == p["eff"] - p["admitted"], f"{p['plan']} 余额不等于有效 − 录取"
     assert sum(t["amount"] for t in exp["transfers"]) == 7, "结转名额合计应为 7"
+
+
+def test_transfer_group_order_and_repeated_execution(small_db):
+    from engine.batch import load_plans, new_run
+    from engine.quota import QuotaBook
+    from engine.transfer import run_transfer
+
+    con = _connect(small_db)
+    try:
+        rid = new_run(con, year=2027, ver=1, run_code="transfer-order")
+        plans = load_plans(con, 2027, 1)
+        book = QuotaBook.from_db(con)
+        # 倒序输入，核对每校仍按批次、计划号结转，序号从 1 开始。
+        expected = []
+        for target in sorted(plans, key=lambda p: p["school_id"]):
+            if target["batch"] != 3:
+                continue
+            sources = [p for p in plans if p["school_id"] == target["school_id"]
+                       and p["batch"] in (1, 2) and p["init_quota"] > 0]
+            sources.sort(key=lambda p: (p["batch"], p["plan_id"]))
+            for seq, src in enumerate(sources, 1):
+                expected.append((src["plan_id"], target["plan_id"], src["init_quota"], seq))
+        rows = run_transfer(con, rid, book, plans[::-1])
+        assert [(r["src_plan"], r["tgt_plan"], r["amount"], r["seq_no"]) for r in rows] == expected
+        totals = book.totals()
+        assert run_transfer(con, rid, book, plans) == []
+        assert book.totals() == totals
+        assert con.execute("SELECT COUNT(*) FROM bid_log WHERE action='TRANS'").fetchone()[0] == len(rows)
+    finally:
+        con.close()
