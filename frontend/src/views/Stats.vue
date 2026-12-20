@@ -37,12 +37,6 @@ const overview = useAsync(async () => {
   }>('/stats/overview', { run_id: runId.value })
 })
 
-const plans = useAsync(async () => {
-  if (!runId.value) return [] as PlanStatsRow[]
-  const d = await get<{ items: PlanStatsRow[] }>('/stats/plans', { run_id: runId.value })
-  return d.items
-})
-
 const levels = useAsync(async () => {
   if (!runId.value) return null
   return get<{
@@ -104,7 +98,7 @@ async function openReason(code: string, title: string, page = 1) {
 
 async function loadAll() {
   if (!runId.value) return
-  await Promise.all([overview.run(), plans.run(), levels.run(), score.run(), inversion.run()])
+  await Promise.all([overview.run(), levels.run(), score.run(), inversion.run()])
 }
 
 function onSelectRun(val: number) {
@@ -361,8 +355,8 @@ onMounted(async () => {
 
     <div class="section">
       <h3 class="section-title">计划明细（双口径余额 + 最低分 / 末位考生）</h3>
-      <PageState :loading="plans.loading.value" :error="plans.error.value" :empty="!plans.data.value?.length">
-        <el-table :data="plans.data.value ?? []" size="small" max-height="420">
+      <PageState :loading="levels.loading.value" :error="levels.error.value" :empty="!levels.data.value?.plan.length">
+        <el-table :data="levels.data.value?.plan ?? []" size="small" max-height="420">
           <el-table-column label="ID" width="70">
             <template #default="{ row }">
               <router-link :to="`/plans/${row.plan_id}?run_id=${runId}`">{{ row.plan_id }}</router-link>

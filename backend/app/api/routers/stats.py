@@ -21,9 +21,10 @@ def plans(run_id: int, con=Depends(get_conn)):
 
 @router.get("/score-distribution")
 def score_distribution(run_id: int, bucket: int = 10, con=Depends(get_conn)):
+    # 两个字段兼容不同页面，只计算一次梯度分布。
+    gradient = stats_service.gradient_distribution(con, run_id)
     return {"bucket": bucket, "items": stats_service.score_distribution(con, run_id, bucket),
-            "gradient": stats_service.gradient_distribution(con, run_id),
-            "gradient_items": stats_service.gradient_distribution(con, run_id)}
+            "gradient": gradient, "gradient_items": gradient}
 
 
 @router.get("/levels")

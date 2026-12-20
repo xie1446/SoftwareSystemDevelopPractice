@@ -14,7 +14,7 @@ const runId = computed(() => Number(route.params.id))
 
 const result = useAsync(() => get<ResultData>(`/runs/${runId.value}/result`))
 const overview = useAsync(() =>
-  get<{ rate: number; actual_rate: number; admit_rate: number; actual_remain: number; transfer_out: number }>(
+  get<{ rate: number; reasons: Array<{ code: string; title: string; count: number }> }>(
     '/stats/overview',
     { run_id: runId.value }
   )
@@ -30,13 +30,6 @@ const scoreDist = useAsync(async () => {
   )
   return d.items
 })
-const reasons = useAsync(async () => {
-  const d = await get<{ items: Array<{ code: string; title: string; count: number }> }>('/stats/reasons', {
-    run_id: runId.value
-  })
-  return d.items
-})
-
 const quotaSummary = computed(() => {
   const r = result.data.value
   if (!r) return null
@@ -96,7 +89,7 @@ const scoreOption = computed<EChartsOption>(() => {
 })
 
 const reasonOption = computed<EChartsOption>(() => {
-  const rows = reasons.data.value ?? []
+  const rows = overview.data.value?.reasons ?? []
   return {
     tooltip: { trigger: 'item', formatter: '{b}: {c}（{d}%）' },
     legend: { bottom: 0, fontSize: 11 },
@@ -128,7 +121,6 @@ function loadAll() {
   void overview.run()
   void planStats.run()
   void scoreDist.run()
-  void reasons.run()
 }
 
 watch(runId, loadAll)

@@ -63,3 +63,16 @@ def test_plan_admissions_min_and_last(client):
     assert d["count"] == 1
     assert d["min_score"] == d["rows"][0]["total_score"]
     assert d["last"]["seq_no"] == 1
+
+def test_gradient_distribution_calculated_once(client, monkeypatch):
+    from unittest.mock import Mock
+    from app.services import stats_service
+
+    rid = run_once(client).json()["run_id"]
+    gradient = Mock(wraps=stats_service.gradient_distribution)
+    monkeypatch.setattr(stats_service, "gradient_distribution", gradient)
+    data = client.get(f"/api/stats/score-distribution?run_id={rid}").json()
+    gradient.assert_called_once()
+    assert data["gradient"] == data["gradient_items"]
+    levels = client.get(f"/api/stats/levels?run_id={rid}").json()
+    assert levels["plan"] == client.get(f"/api/stats/plans?run_id={rid}").json()["items"]
