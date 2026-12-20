@@ -18,9 +18,10 @@ from ..core.db import connect, tx
 from ..core.errors import AppError
 from ..repositories import catalog as catalog_repo
 from ..repositories import runs as run_repo
-from ..repositories.base import dicts, first
+from ..repositories.base import dicts
 from ..schemas.requests import VolunteerIn
 from . import snapshot_store
+from .input_hash import refresh_data_hash
 
 CASE_SLIDE_DB = ROOT / "data" / "case_slide.db"
 
@@ -69,19 +70,31 @@ def _admissions(con, run_id):
 
 
 def _students_map(con):
+    # 作废考生不参与投档与原因判码，避免实验差异统计调用 judge 时崩溃
     return {r["student_id"]: r for r in dicts(con.execute(
         "SELECT s.student_id, s.name AS student_name, s.total_score, s.junior_id,"
-        " j.school_name AS junior_name FROM student s JOIN school j ON j.school_id = s.junior_id"))}
+        " j.school_name AS junior_name FROM student s JOIN school j ON j.school_id = s.junior_id"
+        " WHERE s.status=1"))}
 
 
 def _summary_map(con):
+    # 视图 v_result_summary 的 last_student 沿用旧列为考生编号；对照实验输出按 R-TJ-02
+    # 同时给出姓名（关联 student）与编号，避免前端把编号当姓名展示。
     return {(r["school_id"], r["batch"]): r for r in dicts(con.execute(
         "SELECT s.school_id, sc.school_name, s.batch, s.plan_cnt, s.eff_quota, s.admitted,"
-        " s.remain, s.min_score, s.last_student, s.last_score"
-        " FROM v_result_summary s JOIN school sc ON sc.school_id = s.school_id"))}
+        " s.remain, s.min_score, s.last_student AS last_student_id,"
+        " COALESCE(st.name, s.last_student) AS last_student, s.last_score"
+        " FROM v_result_summary s JOIN school sc ON sc.school_id = s.school_id"
+        " LEFT JOIN student st ON st.student_id = s.last_student"))}
 
 
 def _check_volunteers(con, student_id, volunteers) -> list[dict]:
+    stu = con.execute(
+        "SELECT year, ver, junior_id, status FROM student WHERE student_id=?", (student_id,)).fetchone()
+    if stu is None:
+        raise AppError("E-NOT-FOUND", f"考生 {student_id} 不存在", 404)
+    if stu["status"] != 1:
+        raise AppError("E-VAL-001", f"考生 {student_id} 已作废，不能参加对照实验")
     seen = set()
     groups: dict[int, list[int]] = {}
     for v in volunteers:
@@ -91,8 +104,35 @@ def _check_volunteers(con, student_id, volunteers) -> list[dict]:
         if (b, no) in seen:
             raise AppError("E-VAL-001", f"第 {b} 批志愿 {no} 重复")
         seen.add((b, no))
-        if not con.execute("SELECT 1 FROM school WHERE school_id=?", (v.school_id,)).fetchone():
-            raise AppError("E-VAL-001", f"学校 {v.school_id} 不存在")
+        sch = con.execute(
+            "SELECT school_type, status, recv_batch, zz_flag FROM school WHERE school_id=?",
+            (v.school_id,)).fetchone()
+        if sch is None or sch["school_type"] != "H":
+            raise AppError("E-VAL-001", f"志愿目标 {v.school_id} 不存在或不是高中")
+        if sch["status"] != 1:
+            raise AppError("E-VAL-001", f"高中 {v.school_id} 已停用，不能填报为其志愿")
+        recv, zz = sch["recv_batch"], sch["zz_flag"] or 0
+        if recv == 4 and b != 4:
+            raise AppError("E-VAL-001", f"第四批高中 {v.school_id} 不接受第 {b} 批志愿")
+        if b == 1 and not (recv == 3 and zz == 1):
+            raise AppError("E-VAL-001", "第一批志愿只能填报第三批且有自招资格的高中")
+        if b in (2, 3) and recv != 3:
+            raise AppError("E-VAL-001", f"第 {b} 批志愿只能填报第三批高中")
+        has_plan = con.execute(
+            "SELECT 1 FROM plan WHERE year=? AND ver=? AND school_id=? AND batch=? AND status=1",
+            (stu["year"], stu["ver"], v.school_id, b)).fetchone()
+        if not has_plan:
+            raise AppError("E-VAL-001",
+                           f"{v.school_id} 在 {stu['year']}-V{stu['ver']} 第 {b} 批没有有效计划")
+        if b == 2:
+            has_sub = con.execute(
+                "SELECT 1 FROM plan WHERE year=? AND ver=? AND school_id=? AND batch=2"
+                " AND category='MB' AND junior_id=? AND status=1",
+                (stu["year"], stu["ver"], v.school_id, stu["junior_id"])).fetchone()
+            if not has_sub:
+                raise AppError("E-VAL-001",
+                               f"{v.school_id} 在 {stu['year']}-V{stu['ver']} 对初中"
+                               f" {stu['junior_id']} 没有有效二批子计划")
         groups.setdefault(b, []).append(no)
     for b, nos in groups.items():
         if sorted(nos) != list(range(1, len(nos) + 1)):
@@ -134,6 +174,8 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
                 "INSERT INTO volunteer (student_id, batch, vol_no, school_id)"
                 " VALUES (?,?,?,?)",
                 [(student_id, v["batch"], v["vol_no"], v["school_id"]) for v in volunteers])
+            # 实验版本只改目标考生志愿：同步重算该版本 data_hash，使实验输入自身可校验
+            exp_hash = refresh_data_hash(copy, base["year"], base["ver"])
         with tx(copy):
             res = engine.run_engine(copy, year=base["year"], ver=base["ver"],
                                     run_code=f"EXP-{exp_id}", oper=f"滑档实验，基准 R{base_run_id}",
@@ -156,7 +198,8 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
     for sid in sorted(set(before_adm) | set(after_adm)):
         b, a = before_adm.get(sid), after_adm.get(sid)
         if (b or {}).get("plan_id") != (a or {}).get("plan_id") or \
-                (b or {}).get("seq_no") != (a or {}).get("seq_no"):
+                (b or {}).get("seq_no") != (a or {}).get("seq_no") or \
+                (b or {}).get("vol_no") != (a or {}).get("vol_no"):
             sinfo = students.get(sid, {})
             changed.append({
                 "student_id": sid,
@@ -165,10 +208,12 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
                 "before_plan": (b or {}).get("plan_id"),
                 "before_school": (b or {}).get("school_id"),
                 "before_batch": (b or {}).get("batch"),
+                "before_vol": (b or {}).get("vol_no"),
                 "before_reason": before_unadm_reasons.get(sid),
                 "after_plan": (a or {}).get("plan_id"),
                 "after_school": (a or {}).get("school_id"),
                 "after_batch": (a or {}).get("batch"),
+                "after_vol": (a or {}).get("vol_no"),
                 "after_reason": after_unadm_reasons.get(sid),
                 "before_seq": (b or {}).get("seq_no"),
                 "after_seq": (a or {}).get("seq_no"),
@@ -178,14 +223,38 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
     for key in sorted(set(before_summary) | set(after_summary)):
         b = before_summary.get(key, {})
         a = after_summary.get(key, {})
-        if (b.get("admitted"), b.get("remain"), b.get("min_score"), b.get("last_student")) != \
-                (a.get("admitted"), a.get("remain"), a.get("min_score"), a.get("last_student")):
+        if (b.get("admitted"), b.get("remain"), b.get("min_score"),
+                b.get("last_student"), b.get("last_student_id")) != \
+                (a.get("admitted"), a.get("remain"), a.get("min_score"),
+                 a.get("last_student"), a.get("last_student_id")):
             summary_diff.append({"school_id": key[0], "batch": key[1], "before": b, "after": a})
+
+    def _outcome(adm: dict | None, reason: str | None) -> str:
+        if admi := adm:
+            school = admi.get("school_name") or admi.get("school_id")
+            return (f"第{admi['batch']}批 {school}（计划{admi['plan_id']}，"
+                    f"第{admi['vol_no']}志愿，第{admi['seq_no']}号）")
+        return f"未录取（{reason or '无原因码'}）"
+
+    before_one = before_adm.get(student_id)
+    after_one = after_adm.get(student_id)
+    before_text = _outcome(before_one, before_reason)
+    after_text = _outcome(after_one, after_reason)
+    if before_text == after_text:
+        conclusion = (f"调整志愿后目标考生结果未变化：{after_text}；"
+                      f"共 {len(changed)} 名考生录取结果变化，{len(summary_diff)} 个学校×批次汇总变化。")
+    else:
+        conclusion = (f"调整志愿后目标考生由 {before_text} 变为 {after_text}；"
+                      f"共 {len(changed)} 名考生录取结果变化（含目标考生），"
+                      f"{len(summary_diff)} 个学校×批次汇总变化。")
 
     report = {
         "experiment_id": exp_id,
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "base_run_id": base_run_id,
+        "new_run_id": res["run_id"],
+        "experiment_data_hash": exp_hash,
+        "conclusion": conclusion,
         "student": stu,
         "volunteers_before": before_vols,
         "volunteers_after": volunteers,
@@ -200,7 +269,7 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
         "changed_students": changed,
         "summary_diff": summary_diff,
         "checks": checks,
-        "db": str(db_path),
+        "db": db_path.name,  # 仅返回实验库逻辑文件名，不暴露服务器绝对路径
     }
     (EXPERIMENT_DIR / f"{exp_id}.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -213,7 +282,11 @@ def get_experiment(exp_id: str) -> dict:
     path = EXPERIMENT_DIR / f"{exp_id}.json"
     if not path.exists():
         raise AppError("E-NOT-FOUND", f"实验 {exp_id} 不存在", 404)
-    return json.loads(path.read_text(encoding="utf-8"))
+    report = json.loads(path.read_text(encoding="utf-8"))
+    # 兼容修复前落盘的旧报告：读取时同样剥离绝对路径，只返回逻辑文件名
+    if isinstance(report.get("db"), str):
+        report["db"] = report["db"].replace("\\", "/").rsplit("/", 1)[-1]
+    return report
 
 
 def list_presets() -> list[dict]:
@@ -228,7 +301,7 @@ def run_preset(preset_id: str) -> dict:
 
     if not CASE_SLIDE_DB.exists():
         import scripts.build_cases as build_cases
-        build_cases.build()
+        build_cases.build(db_path=CASE_SLIDE_DB)
 
     case_con = connect(CASE_SLIDE_DB)
     try:

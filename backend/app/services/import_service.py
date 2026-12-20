@@ -19,6 +19,7 @@ from datetime import datetime
 from ..core.config import IMPORT_DIR
 from ..core.db import tx
 from ..core.errors import AppError
+from .input_hash import refresh_all_versions, refresh_data_hash
 
 BATCH_CAP = {1: 1, 2: 3, 3: 6, 4: 6}
 KINDS = ("school", "student", "plan", "volunteer", "zz")
@@ -43,8 +44,10 @@ def _int(v):
 
 
 def _read(content: bytes) -> tuple[list[dict], list[str]]:
-    text = content.decode("utf-8-sig", errors="replace")
-    reader = csv.DictReader(io.StringIO(text))
+    # R-JY-03：CSV 必须是严格 UTF-8，非法字节不得用替换字符静默吞掉；
+    # strict=True 让未闭合引号等畸形格式抛出 csv.Error，而不是被解析器静默吞掉
+    text = content.decode("utf-8-sig")
+    reader = csv.DictReader(io.StringIO(text), strict=True)
     header = [h.strip() for h in (reader.fieldnames or [])]
     return list(reader), header
 
@@ -70,8 +73,16 @@ def _validate_school(con, rows, errors):
             errors.append(_err(i, "school_id", sid, "学校编号重复"))
             continue
         seen.add(sid)
-        recv = _int(r.get("recv_batch")) if r.get("recv_batch") else None
-        quota = _int(r.get("total_quota")) if r.get("total_quota") else None
+        raw_recv = r.get("recv_batch") or ""
+        raw_quota = r.get("total_quota") or ""
+        recv = _int(raw_recv) if raw_recv else None
+        quota = _int(raw_quota) if raw_quota else None
+        if raw_recv and recv is None:
+            errors.append(_err(i, "recv_batch", raw_recv, "统招接收批次必须是整数 3 或 4"))
+            continue
+        if raw_quota and quota is None:
+            errors.append(_err(i, "total_quota", raw_quota, "总计划必须是非负整数"))
+            continue
         zz = _int(r.get("zz_flag") or 0)
         if typ == "H":
             if recv not in (3, 4):
@@ -121,9 +132,9 @@ def _validate_student(con, rows, errors):
         if sid in seen_id or con.execute("SELECT 1 FROM student WHERE student_id=?", (sid,)).fetchone():
             errors.append(_err(i, "student_id", sid, "考生编号重复"))
             continue
-        jr = con.execute("SELECT school_type FROM school WHERE school_id=?", (jid,)).fetchone()
-        if not jr or jr[0] != "J":
-            errors.append(_err(i, "junior_id", jid, "所属初中不存在或不是 J 类学校"))
+        jr = con.execute("SELECT school_type, status FROM school WHERE school_id=?", (jid,)).fetchone()
+        if not jr or jr["school_type"] != "J" or jr["status"] != 1:
+            errors.append(_err(i, "junior_id", jid, "所属初中不存在、不是 J 类学校或已停用"))
             continue
         if not con.execute("SELECT 1 FROM sys_version WHERE year=? AND ver=?", (year, ver)).fetchone():
             errors.append(_err(i, "year/ver", f"{year}-V{ver}", "数据版本不存在"))
@@ -153,9 +164,12 @@ def _validate_plan(con, rows, errors):
         if None in (year, ver, batch) or not sid or cat not in ("ZZ", "MB", "TK"):
             errors.append(_err(i, "year/ver/school_id/batch/category", str(r), "字段缺失或取值非法"))
             continue
-        sch = con.execute("SELECT school_type, recv_batch, zz_flag, total_quota FROM school WHERE school_id=?", (sid,)).fetchone()
+        sch = con.execute("SELECT school_type, recv_batch, zz_flag, total_quota, status FROM school WHERE school_id=?", (sid,)).fetchone()
         if not sch or sch["school_type"] != "H":
             errors.append(_err(i, "school_id", sid, "高中不存在"))
+            continue
+        if sch["status"] != 1:
+            errors.append(_err(i, "school_id", sid, "目标高中已停用，不能导入其计划"))
             continue
         legal = ((batch == 1 and cat == "ZZ") or (batch == 2 and cat == "MB")
                  or (batch in (3, 4) and cat == "TK"))
@@ -165,9 +179,10 @@ def _validate_plan(con, rows, errors):
         if batch == 2 and not jid:
             errors.append(_err(i, "junior_id", jid, "二批子计划必须指定初中"))
             continue
-        if jid and not con.execute("SELECT 1 FROM school WHERE school_id=? AND school_type='J'",
-                                   (jid,)).fetchone():
-            errors.append(_err(i, "junior_id", jid, "初中不存在"))
+        if jid and not con.execute(
+                "SELECT 1 FROM school WHERE school_id=? AND school_type='J' AND status=1",
+                (jid,)).fetchone():
+            errors.append(_err(i, "junior_id", jid, "初中不存在或已停用"))
             continue
         if quota is None or quota < 0 or ctrl is None:
             errors.append(_err(i, "init_quota/ctrl_line", f"{quota}/{ctrl}", "名额与控制线必须是非负整数"))
@@ -201,6 +216,12 @@ def _validate_plan(con, rows, errors):
         if key in seen:
             errors.append(_err(i, "plan", str(key), "计划唯一键重复"))
             continue
+        if con.execute(
+                "SELECT 1 FROM plan WHERE year=? AND ver=? AND school_id=? AND batch=?"
+                " AND category=? AND IFNULL(junior_id,'-')=?",
+                (year, ver, sid, batch, cat, jid or "-")).fetchone():
+            errors.append(_err(i, "plan", str(key), "计划已存在（重复主键）"))
+            continue
         seen.add(key)
         out.append({"year": year, "ver": ver, "school_id": sid, "batch": batch, "category": cat,
                     "junior_id": jid, "init_quota": quota, "ctrl_line": ctrl})
@@ -219,7 +240,7 @@ def _validate_plan(con, rows, errors):
         plans = [dict(batch=r[0], category=r[1], junior_id=r[2], init_quota=r[3], ctrl_line=r[4])
                  for r in con.execute(
                      "SELECT batch, category, junior_id, init_quota, ctrl_line FROM plan"
-                     " WHERE year=? AND ver=? AND school_id=? AND status=1", (year, ver, sid)).fetchall()]
+                     " WHERE year=? AND ver=? AND school_id=?", (year, ver, sid)).fetchall()]
         plans.extend({k: r[k] for k in ("batch", "category", "junior_id", "init_quota", "ctrl_line")}
                      for r in out if r["year"] == year and r["ver"] == ver and r["school_id"] == sid)
         if recv == 4:
@@ -271,10 +292,13 @@ def _validate_volunteer(con, rows, errors, warnings):
             errors.append(_err(i, "vol_no", no, f"第{batch}批志愿序号上限为 {BATCH_CAP[batch]}"))
             continue
         sch = con.execute(
-            "SELECT recv_batch, zz_flag FROM school WHERE school_id=? AND school_type='H'",
+            "SELECT recv_batch, zz_flag, status FROM school WHERE school_id=? AND school_type='H'",
             (school,)).fetchone()
         if not sch:
             errors.append(_err(i, "school_id", school, "目标高中不存在"))
+            continue
+        if sch["status"] != 1:
+            errors.append(_err(i, "school_id", school, "目标高中已停用，不能导入其志愿"))
             continue
         if batch == 1:
             plan_ok = con.execute(
@@ -298,6 +322,7 @@ def _validate_volunteer(con, rows, errors, warnings):
             errors.append(_err(i, "vol_no", no, "志愿序号重复"))
             continue
         seen.add(key)
+        invalid_reason = None
         if batch == 2:
             has_school_plan = con.execute(
                 "SELECT 1 FROM plan WHERE year=? AND ver=? AND batch=2 AND school_id=? AND status=1",
@@ -307,14 +332,17 @@ def _validate_volunteer(con, rows, errors, warnings):
                 " AND junior_id=? AND status=1",
                 (stu["year"], stu["ver"], school, stu["junior_id"])).fetchone()
             if not has_school_plan:
+                invalid_reason = "N-05"
                 warnings.append(_err(i, "school_id", school,
                                      "目标高中该版本没有有效二批计划，按 R-TD-04 统一记 N-05（本校无名额）",
                                      "warning"))
             elif not has_sub:
+                invalid_reason = "N-05"
                 warnings.append(_err(i, "school_id", school,
                                      "该高中对本初中没有二批子计划，按 R-TD-04 统一记 N-05（本校无名额）",
                                      "warning"))
-        out.append({"student_id": sid, "batch": batch, "vol_no": no, "school_id": school})
+        out.append({"student_id": sid, "batch": batch, "vol_no": no, "school_id": school,
+                    "invalid_reason": invalid_reason})
     return out
 
 
@@ -333,15 +361,19 @@ def _validate_zz(con, rows, errors):
         if not con.execute("SELECT 1 FROM student WHERE student_id=?", (sid,)).fetchone():
             errors.append(_err(i, "student_id", sid, "考生不存在"))
             continue
-        if not con.execute("SELECT 1 FROM school WHERE school_id=? AND school_type='H'",
+        if not con.execute("SELECT 1 FROM school WHERE school_id=? AND school_type='H' AND status=1",
                            (school,)).fetchone():
-            errors.append(_err(i, "school_id", school, "高中不存在"))
+            errors.append(_err(i, "school_id", school, "高中不存在或已停用"))
             continue
         key = (school, rank)
         dup = con.execute("SELECT 1 FROM zz_qualification WHERE school_id=? AND rank_no=?",
                           key).fetchone()
         if key in seen or dup:
             errors.append(_err(i, "rank_no", rank, "同一高中考核排名重复"))
+            continue
+        if con.execute("SELECT 1 FROM zz_qualification WHERE student_id=? AND school_id=?",
+                       (sid, school)).fetchone():
+            errors.append(_err(i, "student_id/school_id", f"{sid}/{school}", "该考生自招资格已存在"))
             continue
         seen.add(key)
         out.append({"student_id": sid, "school_id": school, "qual_status": status,
@@ -365,8 +397,8 @@ def _insert(con, kind, rows):
             " VALUES (:year,:ver,:school_id,:batch,:category,:junior_id,:init_quota,:ctrl_line,1)", rows)
     elif kind == "volunteer":
         con.executemany(
-            "INSERT INTO volunteer (student_id,batch,vol_no,school_id) VALUES"
-            " (:student_id,:batch,:vol_no,:school_id)", rows)
+            "INSERT INTO volunteer (student_id,batch,vol_no,school_id,invalid_reason) VALUES"
+            " (:student_id,:batch,:vol_no,:school_id,:invalid_reason)", rows)
     elif kind == "zz":
         con.executemany(
             "INSERT INTO zz_qualification (student_id,school_id,qual_status,rank_no,score_snapshot)"
@@ -389,6 +421,15 @@ def _save(report):
 
 def _assert_import_editable(con, kind: str, prepared: list[dict]) -> None:
     """输入冻结：已完成/运行中的版本禁止再通过 CSV 静默修改基础数据。"""
+    if kind == "school":
+        row = con.execute("SELECT run_id, year, ver FROM sim_run"
+                          " WHERE status IN (1,2) LIMIT 1").fetchone()
+        if row:
+            raise AppError("E-CONFLICT",
+                           f"{row[1]}-V{row[2]} 已有运行记录，输入已冻结；"
+                           "请重建版本库或切换独立数据版本后再导入学校",
+                           409, {"run_id": row[0], "year": row[1], "ver": row[2]})
+        return
     versions: set[tuple[int, int]] = set()
     if kind in ("student", "plan"):
         versions = {(r["year"], r["ver"]) for r in prepared}
@@ -398,12 +439,6 @@ def _assert_import_editable(con, kind: str, prepared: list[dict]) -> None:
             row = con.execute("SELECT year, ver FROM student WHERE student_id=?", (sid,)).fetchone()
             if row:
                 versions.add((row[0], row[1]))
-    if kind == "school":
-        row = con.execute("SELECT run_id FROM sim_run WHERE status IN (1,2) LIMIT 1").fetchone()
-        if row:
-            raise AppError("E-CONFLICT", "已有运行记录，输入已冻结；请新建数据版本或重建版本库后再导入学校",
-                           409, {"run_id": row[0]})
-        return
     for year, ver in versions:
         row = con.execute(
             "SELECT run_id FROM sim_run WHERE year=? AND ver=? AND status IN (1,2) LIMIT 1",
@@ -417,7 +452,21 @@ def _assert_import_editable(con, kind: str, prepared: list[dict]) -> None:
 def import_csv(con: sqlite3.Connection, kind: str, filename: str, content: bytes) -> dict:
     if kind not in KINDS:
         raise AppError("E-IMP-KIND", f"未知导入类型 {kind}，可选 {', '.join(KINDS)}", 400)
-    rows, header = _read(content)
+    job_id = uuid.uuid4().hex[:12]
+    try:
+        rows, header = _read(content)
+    except UnicodeDecodeError as e:
+        err = _err(0, "encoding", "", f"CSV 必须为严格 UTF-8 编码（非法字节位置 {e.start}）")
+        report = _report(job_id, kind, filename, 0, 0, [err], [])
+        _save(report)
+        raise AppError("E-IMP-BLOCK", "导入被 1 条阻塞级错误拒绝", 422,
+                       {"job_id": job_id, "report": report})
+    except csv.Error as e:
+        err = _err(0, "format", "", f"CSV 格式错误：{e}")
+        report = _report(job_id, kind, filename, 0, 0, [err], [])
+        _save(report)
+        raise AppError("E-IMP-BLOCK", "导入被 1 条阻塞级错误拒绝", 422,
+                       {"job_id": job_id, "report": report})
     errors: list[dict] = []
     warnings: list[dict] = []
     _check_header(kind, header, errors)
@@ -446,7 +495,6 @@ def import_csv(con: sqlite3.Connection, kind: str, filename: str, content: bytes
     else:
         prepared = _validate_zz(con, rows, errors)
 
-    job_id = uuid.uuid4().hex[:12]
     if errors:
         report = _report(job_id, kind, filename, len(rows), 0, errors, warnings)
         _save(report)
@@ -457,8 +505,18 @@ def import_csv(con: sqlite3.Connection, kind: str, filename: str, content: bytes
     try:
         with tx(con):
             _insert(con, kind, prepared)
-    except sqlite3.IntegrityError as e:
-        err = _err(0, "-", "-", f"写入违反数据库约束：{e}")
+            if kind == "school":
+                refresh_all_versions(con)
+            elif kind in ("student", "plan"):
+                for year, ver in sorted({(r["year"], r["ver"]) for r in prepared}):
+                    refresh_data_hash(con, year, ver)
+            else:
+                for sid in sorted({r["student_id"] for r in prepared}):
+                    row = con.execute("SELECT year, ver FROM student WHERE student_id=?", (sid,)).fetchone()
+                    if row:
+                        refresh_data_hash(con, row[0], row[1])
+    except sqlite3.IntegrityError:
+        err = _err(0, "-", "-", "写入违反数据约束")
         report = _report(job_id, kind, filename, len(rows), 0, [err], warnings)
         _save(report)
         raise AppError("E-IMP-BLOCK", "导入写入失败，已整份回滚", 422,

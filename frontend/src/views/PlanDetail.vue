@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { get } from '../api/http'
 import { useAsync } from '../composables/useAsync'
@@ -37,7 +37,7 @@ interface PlanAdmissions {
 }
 
 const route = useRoute()
-const planId = Number(route.params.id)
+const planId = computed(() => Number(route.params.id))
 const runId = ref<number | null>(route.query.run_id ? Number(route.query.run_id) : null)
 
 const detail = useAsync(async () => {
@@ -46,10 +46,15 @@ const detail = useAsync(async () => {
     runId.value = runs.items.find((r) => r.status === 2 && r.viewable !== false)?.run_id ?? null
   }
   if (!runId.value) throw new Error('没有可用的运行记录')
-  return get<PlanAdmissions>(`/plans/${planId}/admissions`, { run_id: runId.value })
+  return get<PlanAdmissions>(`/plans/${planId.value}/admissions`, { run_id: runId.value })
 })
 
 const plan = computed(() => detail.data.value?.plan)
+
+watch(() => [route.params.id, route.query.run_id], ([, q]) => {
+  runId.value = q ? Number(q) : null
+  void detail.run()
+})
 
 onMounted(() => {
   void detail.run()
@@ -74,7 +79,7 @@ onMounted(() => {
             <div class="metric-value small">{{ plan.junior_name || '—' }}</div>
           </div>
           <div class="metric">
-            <div class="metric-label">有效名额</div>
+            <div class="metric-label">净有效名额</div>
             <div class="metric-value">{{ plan.eff_quota }}</div>
           </div>
           <div class="metric">
@@ -96,9 +101,9 @@ onMounted(() => {
             </div>
           </div>
           <div class="metric">
-            <div class="metric-label">计划余额</div>
+            <div class="metric-label">计划净余额</div>
             <div class="metric-value small">
-              剩余 {{ plan.remain }} ｜ 实际余额 {{ plan.actual_remain ?? plan.remain }}
+              净余额 {{ plan.remain }}
             </div>
           </div>
         </div>

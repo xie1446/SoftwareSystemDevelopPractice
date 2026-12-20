@@ -139,7 +139,9 @@ def student_track(con: sqlite3.Connection, run_id: int, student_id: str) -> dict
                         "grad_no": adm["grad_no"], "seq_no": adm["seq_no"]}
         else:
             final = "UNADMITTED"
-            final_reason = engine.judge(rcon, run_id, student_id)
+            # 作废考生不参与投档与淘汰原因判码，避免 judge 对无有效记录抛 LookupError
+            final_reason = (engine.judge(rcon, run_id, student_id)
+                            if stu.get("status", 1) == 1 else None)
             admitted = None
     return {
         "run": run, "student": stu,
@@ -150,67 +152,49 @@ def student_track(con: sqlite3.Connection, run_id: int, student_id: str) -> dict
     }
 
 
-def _display_plan_result(rows: list[dict], plan: dict) -> dict:
-    """计划录取名单输出统一字段：最低分与末位考生独立；无人录取全部显示“无”。"""
+def _display_plan_result(rows: list[dict], plan: dict, stat: dict | None = None) -> dict:
+    """计划录取名单输出统一字段：全部取自 stats_repo.plan_stat，不在服务层重复计算。"""
     NO = "无"
-    if not rows:
-        return {
-            "plan": plan, "rows": [], "count": 0,
-            "min_score": NO, "min_score_tie_no": NO,
-            "last": None, "last_student": NO, "last_student_id": NO,
-            "last_score": NO, "last_total_score": NO,
-            "last_vol_no": NO, "last_tie_no": NO, "last_student_tie_no": NO,
-            "last_grad_no": NO, "last_seq_no": NO,
-        }
-    # 最低分：分最低者；同分时取实际录取顺序更靠后的那条，其同分序号即最低分同分序号
-    min_row = min(rows, key=lambda r: (r["total_score"], -r["seq_no"]))
-    last = rows[-1]
-    return {
+    stat = stat or {}
+    fields = ("min_score", "min_score_tie_no", "last_student", "last_student_id",
+              "last_score", "last_total_score", "last_vol_no", "last_tie_no",
+              "last_student_tie_no", "last_grad_no", "last_seq_no")
+    out = {
         "plan": plan, "rows": rows, "count": len(rows),
-        "min_score": min_row["total_score"],
-        "min_score_tie_no": min_row["tie_no"],
-        "last": last,
-        "last_student": last["student_name"],
-        "last_student_id": last["student_id"],
-        "last_score": last["total_score"],
-        "last_total_score": last["total_score"],
-        "last_vol_no": last["vol_no"],
-        "last_tie_no": last["tie_no"],
-        "last_student_tie_no": last["tie_no"],
-        "last_grad_no": last["grad_no"],
-        "last_seq_no": last["seq_no"],
     }
+    if not rows or not stat:
+        out.update({k: NO for k in fields})
+        out["last"] = None
+        return out
+    for k in fields:
+        out[k] = stat.get(k, NO)
+    last = None
+    if stat.get("last_student_id") not in (None, NO):
+        last = next((r for r in rows
+                     if r["student_id"] == stat.get("last_student_id")
+                     and r.get("seq_no") == stat.get("last_seq_no")), None)
+    out["last"] = last if last is not None else (rows[-1] if rows else None)
+    return out
 
 
 def plan_admissions(con, run_id: int, plan_id: int) -> dict:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
         plan = catalog_repo.get_plan(rcon, plan_id)
         rows = run_repo.plan_admissions(rcon, run_id, plan_id)
-        # 同时补充计划级规模/余额信息，便于 PlanDetail 页面展示
-        extra = rcon.execute(
-            "SELECT q.init_quota, q.transfer_in, q.eff_quota, q.admitted, q.remain,"
-            " q.remain - IFNULL((SELECT SUM(amount) FROM transfer_log t"
-            "   WHERE t.from_plan_id=q.plan_id AND t.run_id=?),0) AS actual_remain"
-            " FROM v_plan_quota q WHERE q.plan_id=?", (run_id, plan_id)).fetchone()
-        if extra is not None:
-            plan.update({k: extra[k] for k in extra.keys() if k not in plan or plan[k] is None})
-    return _display_plan_result(rows, plan)
+        stat = stats_repo.plan_stat(rcon, run_id, plan_id)
+        if stat:
+            plan.update(stat)
+    return _display_plan_result(rows, plan, stat)
 
 
 def school_result(con, run_id: int, school_id: str, batch=None) -> dict:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
-        catalog_repo.get_school(rcon, school_id)
+        school = catalog_repo.get_school(rcon, school_id)
+        if school["school_type"] != "H":
+            raise AppError("E-NOT-FOUND", f"高中 {school_id} 不存在", 404,
+                           {"school_id": school_id, "school_type": "H"})
         data = run_repo.school_result(rcon, run_id, school_id, batch)
-        stat_map = {r["plan_id"]: r for r in stats_repo.plan_stats(rcon, run_id)}
-        for p in data["plans"]:
-            extra = stat_map.get(p["plan_id"])
-            if extra:
-                for k in ("min_score", "min_score_tie_no", "last_student", "last_student_id",
-                          "last_score", "last_total_score", "last_vol_no", "last_tie_no",
-                          "last_student_tie_no", "last_grad_no", "last_seq_no"):
-                    p[k] = extra.get(k, "无")
-        if batch:
-            data["plans"] = [p for p in data["plans"] if p["batch"] == batch]
+        data["school"] = school
         where = ["a.run_id=?", "p.school_id=?"]
         args = [run_id, school_id]
         if batch:
@@ -224,60 +208,55 @@ def school_result(con, run_id: int, school_id: str, batch=None) -> dict:
             " JOIN student st ON st.student_id=a.student_id"
             " JOIN school j ON j.school_id=st.junior_id"
             f" WHERE {' AND '.join(where)} ORDER BY p.batch, a.plan_id, a.seq_no", args))
-        # 批次汇总按实际投档末位考生返回姓名与编号
+        # 汇总/计划字段已由 stats_repo 统一口径计算并含姓名/编号，无需二次转换
         for s in data["summary"]:
-            sid = s.get("last_student")
-            if sid:
-                nm = rcon.execute("SELECT name FROM student WHERE student_id=?", (sid,)).fetchone()
-                s["last_student_id"] = sid
-                s["last_student"] = nm[0] if nm else sid
-            else:
-                s["last_student"] = "无"
-                s["last_student_id"] = "无"
-            if s.get("min_score") is None:
-                s["min_score"] = "无"
+            for k in ("min_score", "min_score_tie_no", "last_student", "last_student_id",
+                      "last_score", "last_total_score", "last_vol_no", "last_tie_no",
+                      "last_student_tie_no"):
+                if s.get(k) in (None, ""):
+                    s[k] = "无"
     data["totals"] = {
         "plan_cnt": sum(x["plan_cnt"] for x in data["summary"]),
         "eff_quota": sum(x["eff_quota"] for x in data["summary"]),
         "admitted": sum(x["admitted"] for x in data["summary"]),
         "remain": sum(x["remain"] for x in data["summary"]),
         "transfer_out": sum(x.get("transfer_out", 0) for x in data["summary"]),
-        "actual_remain": sum(x.get("actual_remain", x["remain"]) for x in data["summary"]),
+        "actual_remain": sum(x.get("remain", 0) for x in data["summary"]),
     }
     return data
 
 
 def junior_result(con, run_id: int, junior_id: str, batch=None) -> dict:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
-        catalog_repo.get_school(rcon, junior_id)
+        junior = catalog_repo.get_school(rcon, junior_id)
+        if junior["school_type"] != "J":
+            raise AppError("E-NOT-FOUND", f"初中 {junior_id} 不存在", 404,
+                           {"junior_id": junior_id, "school_type": "J"})
         data = run_repo.junior_result(rcon, run_id, junior_id)
-        data["junior"] = catalog_repo.get_school(rcon, junior_id)
-        where = ["st.junior_id=?", "a.run_id=?"]
-        args = [junior_id, run_id]
-        if batch:
-            where.append("p.batch=?")
-            args.append(batch)
-        admissions = dicts(rcon.execute(
+        data["junior"] = junior
+        # 先取该初中全部批次录取，再按查询批次筛选 admissions；
+        # other_batches 始终表示“二批以外的其它批次”，不受 batch 参数影响。
+        all_admissions = dicts(rcon.execute(
             "SELECT a.student_id, st.name AS student_name, a.plan_id, p.school_id,"
             " sc.school_name, p.batch, p.category, p.junior_id AS plan_junior_id,"
             " a.grad_no, a.vol_no, a.seq_no, a.total_score, a.tie_no"
             " FROM admission a JOIN student st ON st.student_id=a.student_id"
             " JOIN plan p ON p.plan_id=a.plan_id"
             " JOIN school sc ON sc.school_id=p.school_id"
-            f" WHERE {' AND '.join(where)} ORDER BY p.batch, p.school_id, a.plan_id, a.seq_no",
-            args))
-        data["admissions"] = admissions
-        data["other_batches"] = [r for r in admissions if r["batch"] != 2]
+            " WHERE a.run_id=? AND st.junior_id=?"
+            " ORDER BY p.batch, p.school_id, a.plan_id, a.seq_no",
+            (run_id, junior_id)))
+        data["admissions"] = [r for r in all_admissions if not batch or r["batch"] == batch]
+        data["other_batches"] = [r for r in all_admissions if r["batch"] != 2]
         if batch and batch != 2:
             data["plans"] = []
-        # 补充二批子计划的完整统计字段
-        stat_map = {r["plan_id"]: r for r in stats_repo.plan_stats(rcon, run_id)}
+        # 二批子计划字段已由 stats_repo.plan_stats 统一计算
         for p in data["plans"]:
-            extra = stat_map.get(p["plan_id"])
-            if extra:
-                for k in ("min_score", "min_score_tie_no", "last_student", "last_student_id",
-                          "last_score", "last_total_score", "last_vol_no", "last_tie_no"):
-                    p[k] = extra.get(k, "无")
+            for k in ("min_score", "min_score_tie_no", "last_student", "last_student_id",
+                      "last_score", "last_total_score", "last_vol_no", "last_tie_no",
+                      "last_student_tie_no"):
+                if p.get(k) in (None, ""):
+                    p[k] = "无"
     return data
 
 
@@ -288,13 +267,18 @@ def _enrich_run_row(con, row: dict) -> dict:
     row["is_active"] = active
     row["has_snapshot"] = has_snap
     row["viewable"] = row["status"] == 2 and (active or has_snap)
-    if not active and has_snap:
+    # 无论运行是否仍为主库当前明细，只要完成快照存在，就以其冻结的 meta 为准：
+    # 已完成运行后，带引用的计划允许被停用并刷新主库 data_hash，但历史运行的
+    # data_hash/admitted/transfer 不允许随主库变化（R-YX-04 / R-YX-03）。
+    if has_snap:
         meta = snapshot_store.load_meta(con, rid)
         if meta:
             row["admitted"] = meta.get("admitted", row["admitted"])
             row["transfer_cnt"] = meta.get("transfer_cnt", row["transfer_cnt"])
             row["transfer_out"] = meta.get("transfer_out", 0)
             row["actual_remain"] = meta.get("actual_remain")
+            if meta.get("data_hash"):
+                row["data_hash"] = meta["data_hash"]
     return row
 
 
@@ -310,15 +294,15 @@ def get_run(con, run_id: int) -> dict:
         with snapshot_store.open_run_conn(con, run_id) as rcon:
             data = {
                 "run": run,
-                "totals": run_repo.totals(rcon),
-                "quota_summary": run_repo.quota_summary(rcon),
+                "totals": run_repo.totals(rcon, run_id),
+                "quota_summary": run_repo.quota_summary(rcon, run_id),
                 "progress": run_repo.progress(rcon, run_id),
                 "checks": engine.verify(rcon, run_id),
             }
         return data
     return {
         "run": run,
-        "totals": run_repo.totals(con),
-        "quota_summary": run_repo.quota_summary(con),
+        "totals": run_repo.totals(con, run_id),
+        "quota_summary": run_repo.quota_summary(con, run_id),
         "progress": run_repo.progress(con, run_id),
     }

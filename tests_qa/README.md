@@ -1,12 +1,13 @@
 # tests_qa —— 独立 QA 回归测试文件夹
 
-本文件夹专门存放一次独立 QA 测试（Docker Compose 部署 + 黑盒接口探测 + 引擎脚本探测，
-2026-12-19）沉淀下来的回归测试，与 `tests/`（引擎测试）、`backend/tests/`（后端接口测试）
-并列但不混放，可单独运行：
+本文件夹存放独立 QA 测试（Docker Compose 部署 + 黑盒接口探测 + 引擎脚本探测，
+2026-12-19 首轮、2026-12-20 复测报告修复）沉淀下来的回归测试，与 `tests/`（引擎测试）、
+`backend/tests/`（后端接口测试）并列但不混放，可单独运行：
 
 ```powershell
 # 在仓库根目录
-python -m pytest tests_qa -q
+.venv\Scripts\python.exe -m pytest -p no:warnings tests_qa --tb=short -o addopts='' -q
+# 当前预期：16 passed
 ```
 
 运行依赖与 `backend/requirements.txt` 相同（fastapi / httpx / pytest 等），夹具见
@@ -16,31 +17,22 @@ python -m pytest tests_qa -q
 
 | 文件 | 覆盖范围 |
 |---|---|
-| `test_qa_api.py` | 接口层回归：导出全量校验、重复 run_code 归档、reset 备份与清理、未知版本预检，以及 7 条带 `xfail` 的问题探测用例 |
-| `test_qa_generator.py` | 数据生成器 `scripts/gen_bigdata.py` 的边界与默认规模契约（BUG-QA-08 已修复并转为正式回归用例） |
+| `test_qa_api.py` | 接口层正式回归 14 条：复测报告 S2—S10 接口修复（未知版本 404、学校引用删除 409/软删隐藏、生成 seed/year/ver 校验与响应逻辑文件名、bucket 合法性、导出文件名编码、未知 `/api` 路由统一错误体、学校判重与 SQLite 文本脱敏、实验报告路径脱敏、跨类型结果/未知考生志愿/非法分页）、导出全量校验、重复 run_code 归档、reset 备份清理、未知版本预检 |
+| `test_qa_generator.py` | 数据生成器 `scripts/gen_bigdata.py` 的边界与默认规模契约（2 条，BUG-QA-08 已转正） |
 
-## 关于 `xfail` 用例
+## 历史问题闭环状态
 
-标记 `@pytest.mark.xfail(strict=False, reason="BUG-QA-xx: ...")` 的用例对应测试时发现、
-当前实现与预期不符的问题，断言写的是「期望行为」：
+原 7 条带 `@pytest.mark.xfail(strict=False)` 的问题探测用例已全部随 2026-12-20 修复转为正式回归：
 
-- 现在：suite 仍为绿色（XFAIL）；
-- 问题修复后：会自动变为 XPASS 且不导致失败，可据此删除对应 `xfail` 标记转为正式回归。
-
-| 编号 | 位置 | 摘要 |
+| 编号 | 现状 | 对应回归 |
 |---|---|---|
-| BUG-QA-01 | `test_qa_api.py` | `POST /api/runs` 对不存在的数据版本返回 500 `E-INTERNAL`，应为 4xx |
-| BUG-QA-02 | `test_qa_api.py` | `DELETE /api/schools/{id}` 仅置 `status=0`，学校仍在列表且仍参与预检/投档 |
-| BUG-QA-03 | `test_qa_api.py` | `/stats/score-distribution` 对非法 `bucket`（如 7）按 10 分桶但响应回显 7 |
-| BUG-QA-04 | `test_qa_api.py` | 导出 `Content-Disposition` 的 `filename*` 未对 `/` 做百分号编码 |
-| BUG-QA-05 | `test_qa_api.py` | 未匹配的 `/api` 路由返回框架默认 `{"detail": "Not Found"}`，缺统一错误体 |
-| BUG-QA-06 | `test_qa_api.py` | `POST /api/schools` 非法入参返回 409 并暴露 SQLite `CHECK constraint` 约束名 |
-| BUG-QA-07 | `test_qa_api.py` | 对照实验报告 `db` 字段返回服务器绝对路径 |
+| BUG-QA-01 | 已修复：未知数据版本返回 404 `E-NOT-FOUND` 且不留快照 | `test_run_unknown_version_returns_404_without_snapshot` |
+| BUG-QA-02 | 已修复并明确严格语义：有引用学校删除 409 可读冲突，未引用学校才允许软删并默认隐藏 | `test_referenced_school_delete_rejected_and_unused_school_soft_deleted` |
+| BUG-QA-03 | 已修复：非法 `bucket` 返回 400 `E-VAL-001`，合法桶宽回显与实际分桶一致 | `test_score_distribution_bucket_validation_and_consistency` |
+| BUG-QA-04 | 已修复：导出 `filename*` 对斜杠编码且清洗 `run_code` 路径字符 | `test_export_filename_encodes_slash` |
+| BUG-QA-05 | 已修复：未匹配 `/api` 路由无条件返回统一 404 错误体（不依赖 `frontend/dist`） | `test_unknown_api_routes_unified_error_body` |
+| BUG-QA-06 | 已修复：学校非法入参返回 400/422 `E-VAL-001` 业务文案，编号冲突 409 可读文案，无 SQLite 约束文本 | `test_create_school_validation_and_duplicate_do_not_leak_sqlite` |
+| BUG-QA-07 | 已修复：对照实验报告 `db` 仅返回逻辑文件名，不暴露绝对路径 | `test_experiment_report_hides_server_absolute_path` |
 
-> BUG-QA-08（`high_schools < 3` 时生成器崩溃）已在 main 的 `fc200ae` 修复，
-> `test_gen_bigdata_high_schools_less_than_three` 已去掉 `xfail` 作为正式回归用例保留。
-
-> 备注：新建测试环境（没有 `data/case_slide.db`）下，仓库原有的
-> `backend/tests/test_experiments.py::test_preset_s05_adjust_volunteer_improves_result`
-> 会失败（`run_preset` 内 `build_cases.build()` 不认测试 monkeypatch 的 `CASE_SLIDE_DB`），
-> 首次运行后生成了该文件，再次运行即通过；该用例不在本文件夹内，此处仅作记录。
+> S1 预置实验库干净环境失败已由 `backend/tests/test_experiments.py::test_preset_s05_builds_missing_case_db_in_temp_dir` 覆盖；
+> 完整验收记录见 `docs/验收记录.md` 第 18 节。

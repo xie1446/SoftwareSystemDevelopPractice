@@ -65,11 +65,16 @@ export interface QuotaSummary {
   transfer_in: number
   transfer_out: number
   eff_quota: number
+  net_eff_quota?: number
   admitted: number
+  remain: number
   booked_remain: number
   actual_remain: number
   rate: number
+  plan_rate?: number
   actual_rate: number
+  students?: number
+  admit_rate?: number
 }
 
 export interface CheckRow {
@@ -152,6 +157,7 @@ export interface PlanRow {
   junior_name: string | null
   init_quota: number
   ctrl_line: number
+  status: number
   transfer_in: number
   transfer_out?: number
   eff_quota: number

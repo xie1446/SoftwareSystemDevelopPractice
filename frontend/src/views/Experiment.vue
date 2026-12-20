@@ -38,6 +38,7 @@ interface SummarySnapshot {
   remain?: number
   min_score?: number | null
   last_student?: string | null
+  last_student_id?: string | null
   last_score?: number | null
 }
 
@@ -45,6 +46,9 @@ interface ExperimentReport {
   experiment_id: string
   created_at: string
   base_run_id: number
+  new_run_id?: number
+  experiment_data_hash?: string
+  conclusion?: string
   preset_id?: string
   preset_title?: string
   preset_desc?: string
@@ -66,10 +70,12 @@ interface ExperimentReport {
     before_plan: number | null
     before_school?: string | null
     before_batch?: number | null
+    before_vol?: number | null
     before_reason?: string | null
     after_plan: number | null
     after_school?: string | null
     after_batch?: number | null
+    after_vol?: number | null
     after_reason?: string | null
     before_seq: number | null
     after_seq: number | null
@@ -304,6 +310,8 @@ onMounted(async () => {
               <div class="metric-sub">影响 {{ report.changed_students.length }} 人 · {{ report.created_at }}</div>
             </div>
           </div>
+          <el-alert v-if="report.conclusion" :closable="false" type="info" show-icon
+            :title="`实验结论：${report.conclusion}`" style="margin-top: 12px" />
         </div>
 
         <div class="section">

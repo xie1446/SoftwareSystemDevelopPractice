@@ -3,7 +3,7 @@
 《软件系统开发实践》课程设计。用四个批次、一条「梯度 → 志愿序号 → 分数」优先链和一次名额结转，
 模拟广州市公办普通高中的录取过程，并把任务书要求的五条系统约束 C1—C5 写成每次运行后自动执行的断言。
 
-**当前进度：阶段三（实现与集成）已完成，并按任务书与阶段一完成规则修复**。后端 43 个 `/api` 路径（59 个 HTTP 操作）、Vue 3 前端 12 个页面（新增结果查询、学校结果、初中结果；支持数据 CRUD、版本参数配置、按批连续投档、历史快照回看、输入快照重跑、四级统计、原因下钻与 CSV/XLSX 导出）、**93 条自动化测试**、Docker Compose 部署（前端 8080，后端宿主机 8001）与 15 万规模数据重建校验均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md` 与 `docs/验收记录.md`。
+**当前进度：阶段三（实现与集成）已完成，并已按任务书、阶段一规则及《复测问题汇总报告》完成业务正确性、数据一致性、接口契约与错误脱敏修复（含 2026-12-20 第二轮审计、S1—S11 复测修复及第三至第六轮独立审计修复）**。后端 43 个 `/api` 路径（60 个 HTTP 操作）、Vue 3 前端 12 个页面（数据 CRUD、版本参数配置、按批连续投档、历史快照回看、输入快照重跑、四级统计、原因下钻与 CSV/XLSX 导出）、**146 条自动化测试 + 16 条独立 QA 回归**、Docker Compose 部署（前端 8080，后端宿主机 8001）、重建后的 15 万规模库预检（P-01—P-12 阻塞 0）与完整投档压测（264.9 s，录取 90000 人，C1—C5 7/7 PASS）均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md`、`docs/验收记录.md` 与 `docs/压测报告.md`。
 
 - 规则来源：阶段一《需求与计划阶段说明书》第 3 章 72 条规则（编号 PL / GR / ZZ / TD / TF / JZ / TJ / YX / JY）
 - 技术基线：Python 3.12 + SQLite 3.40+（见阶段一表27）。Python 只负责轮次调度与判分，
@@ -11,7 +11,7 @@
 
 ## 环境要求
 
-- Python 3.12（本项目在 3.12.7 上验证，SQLite 3.45.3 随 Python 内置；本地运行测试/后端需要）
+- Python 3.12（本项目在 3.12 上验证，SQLite 3.53.1；本地运行测试/后端需要）
 - Node.js（仅本地前端开发与构建需要；Docker 构建由容器内 Node 22 完成，不依赖本机 Node）
 - Docker Desktop（使用容器部署时安装；已验证 Docker 29.10.2 / Docker Compose v5.8.1）
 - Git
@@ -30,7 +30,7 @@ python -m venv .venv
 & ".venv\Scripts\python.exe" engine\batch.py         # 跑一次完整投档
 & ".venv\Scripts\python.exe" scripts\compare_expect.py    # 与 manual_expect_v1.json 逐格对比，应零差异
 & ".venv\Scripts\python.exe" scripts\rerun_check.py      # 同快照重跑，四类结果应逐条一致
-& ".venv\Scripts\python.exe" -m pytest -p no:warnings tests backend\tests -q   # 全量测试应全绿（当前 93 条）
+& ".venv\Scripts\python.exe" -m pytest -p no:warnings tests backend\tests -q   # 全量测试应全绿（当前 146 条）
 ```
 
 ## 一键启动（Docker）
@@ -72,14 +72,14 @@ docker compose up -d --build   # 前端 http://localhost:8080，后端健康检�
 后端与全量测试：
 
 ```powershell
-& ".venv\Scripts\python.exe" -m pytest -q tests backend\tests   # 93 passed（tests 43 + backend/tests 50）
+& ".venv\Scripts\python.exe" -m pytest -q tests backend\tests   # 146 passed（tests 43 + backend/tests 103）
 ```
 
 大数据、脏数据导入与滑档对照实验：
 
 ```powershell
 & ".venv\Scripts\python.exe" scripts\gen_bigdata.py --out data\zk_big.db --students 150000 --schools 150 --juniors 500 --seed 2027 --base-l 500 --base-g1 650 --grad-step 40 --force
-& ".venv\Scripts\python.exe" scripts\stress_test.py       # 约 3 分钟，报告 docs/压测报告.md
+& ".venv\Scripts\python.exe" scripts\stress_test.py       # 本机实测约 265 s，报告 docs/压测报告.md
 & ".venv\Scripts\python.exe" scripts\build_cases.py       # 26 项对照（含 S05/S03 调整志愿实测）
 & ".venv\Scripts\python.exe" scripts\import_data.py --kind student --file tests\fixtures\s11\s11_bad_score.csv
 ```
@@ -89,7 +89,7 @@ docker compose up -d --build   # 前端 http://localhost:8080，后端健康检�
 一条命令全跑完（建库、灌数、校验、投档、断言、预期、四场景、重跑、说明书与字段字典一致、预检、原因码、重跑语义、全量测试）：
 
 ```powershell
-& ".venv\Scripts\python.exe" scripts\qc_all.py    # 13 项全 PASS，退出码 0
+& ".venv\Scripts\python.exe" scripts\qc_all.py    # 13 项全 PASS，退出码 0；在临时副本库运行，不触碰 data\zk_sim.db
 ```
 
 下面三条是拆开看的细节。
@@ -104,7 +104,7 @@ docker compose up -d --build   # 前端 http://localhost:8080，后端健康检�
 
 ```
 [ok  ] run_id=1 轮次=14 录取=15 结转=5 笔/7 个名额
-[ok  ] 初始 34 转入 7 有效 41 已录 15 账面余 26
+[ok  ] 初始 34 调入 7 净有效 34 已录 15 净余 19
 ```
 
 并打印 11 个计划的「初始 / 转入 / 有效 / 录取 / 余额」和未录取名单（K16 598，原因 N-01）。
@@ -185,5 +185,7 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 1. `bid_log` 只记录决策点，轨迹接口对缺失日志的志愿标 `evidence=derived`、余额给 `null`，不伪造。
 2. `data/case_slide.db` 为聚焦志愿顺序的最小案例库，仅保留 P-11 非阻塞警告（界面显示 WARN），不作为计划切分验收数据。
 3. 阶段二说明书封面与分工表中的成员姓名、学号待各组员人工补填。
-4. 本轮重建了 15 万库并完成预检（K=4，5 档，阻塞 0），未重新跑完整 15 万考生四批投档全流程计时；`docs/压测报告.md` 的历史计时对应旧生成库口径。
+4. 重建后的 15 万考生库（150 高中 / 500 初中 / 16760 计划 / 1200600 志愿）已完成 P-01—P-12 预检（阻塞 0）和完整四批投档压测：预检 16.0 s、`data_hash` 3.25 s、完整投档 264.9 s（11054 轮，录取 90000 人）、C1—C5 7/7 PASS，详见 `docs/压测报告.md`。
 5. 本机 `.venv` 未安装 `openpyxl`，XLSX 导出走标准库 zipfile 最小实现；如需复杂样式/公式可安装 openpyxl，接口与首行口径不变。
+6. `summary` 导出在既有 11 列后追加净口径与末位考生扩展列，旧列序保持不变；只统计有效考生与有效计划（作废考生、停用计划不进入 active 口径）。当前未实现可选增强：停用计划操作人/时间留痕（R-PL-10）及细粒度权限/操作审计（R-YX-08、F-19）。
+7. 同一数据库只保留一个数据版本的完整口径（`POST /meta/versions` 在已有版本时返回 409 `E-CONFLICT`），切换版本使用独立数据库文件；二批子计划按（高中，初中）扁平存储，`plan.parent_id` 仅历史兼容保留并拒绝非空写入。

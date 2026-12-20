@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 
 from ..core.errors import AppError
+from . import stats as stats_repo
 from .base import dicts, first, page_args, page_result
+
+logger = logging.getLogger(__name__)
 
 STATUS_TEXT = {0: "待运行", 1: "运行中", 2: "完成", 3: "失败"}
 SCOPE_TEXT = {
@@ -18,6 +22,11 @@ SCOPE_TEXT = {
 }
 RUN_COLS = ("run_id, run_code, year, ver, scope_batch, param_json, mode, rerun_of,"
             " status, oper, started_at, finished_at, remark, created_at")
+RUN_SELECT_COLS = (
+    RUN_COLS +
+    ", (SELECT v.data_hash FROM sys_version v"
+    "   WHERE v.year=sim_run.year AND v.ver=sim_run.ver) AS data_hash"
+)
 
 
 def _run_row(row: dict) -> dict:
@@ -36,8 +45,8 @@ def _run_row(row: dict) -> dict:
                         completed = sorted(set(vals))
                 if obj.get("continue_from") is not None:
                     continue_from = int(obj["continue_from"])
-        except Exception:
-            pass
+        except (TypeError, ValueError, json.JSONDecodeError) as e:
+            logger.warning("解析运行 R%s 的 param_json 失败：%s", row.get("run_id"), e)
     row["completed_batches"] = completed
     row["continue_from"] = continue_from
     return row
@@ -47,7 +56,7 @@ def list_runs(con, *, page=None, size=None) -> dict:
     p, s = page_args(page, size)
     total = con.execute("SELECT COUNT(*) FROM sim_run").fetchone()[0]
     items = dicts(con.execute(
-        f"SELECT {RUN_COLS},"
+        f"SELECT {RUN_SELECT_COLS},"
         " (SELECT COUNT(*) FROM admission a WHERE a.run_id=sim_run.run_id) AS admitted,"
         " (SELECT COUNT(*) FROM transfer_log t WHERE t.run_id=sim_run.run_id) AS transfer_cnt"
         " FROM sim_run ORDER BY run_id DESC LIMIT ? OFFSET ?", (s, (p - 1) * s)))
@@ -56,7 +65,7 @@ def list_runs(con, *, page=None, size=None) -> dict:
 
 def get_run(con, run_id: int) -> dict:
     row = first(con.execute(
-        f"SELECT {RUN_COLS},"
+        f"SELECT {RUN_SELECT_COLS},"
         " (SELECT COUNT(*) FROM admission a WHERE a.run_id=sim_run.run_id) AS admitted,"
         " (SELECT COUNT(*) FROM transfer_log t WHERE t.run_id=sim_run.run_id) AS transfer_cnt"
         " FROM sim_run WHERE run_id=?", (run_id,)))
@@ -93,19 +102,22 @@ def clear_run_tables(con: sqlite3.Connection) -> None:
     con.execute("DELETE FROM sim_run")
 
 
-def summary(con) -> list[dict]:
-    return dicts(con.execute(
-        "SELECT s.year, s.ver, s.school_id, s.batch, s.plan_cnt, s.eff_quota, s.admitted,"
-        " s.remain, IFNULL(tout.amt, 0) AS transfer_out,"
-        " s.remain - IFNULL(tout.amt, 0) AS actual_remain,"
-        " s.min_score, s.last_student, s.last_score"
-        " FROM v_result_summary s"
-        " LEFT JOIN ("
-        "   SELECT p.school_id, p.batch, SUM(t.amount) AS amt"
-        "     FROM transfer_log t JOIN plan p ON p.plan_id = t.from_plan_id"
-        "    GROUP BY p.school_id, p.batch"
-        " ) tout ON tout.school_id = s.school_id AND tout.batch = s.batch"
-        " ORDER BY s.school_id, s.batch"))
+def _resolve_run_id(con: sqlite3.Connection, run_id: int | None = None) -> int | None:
+    if run_id is not None:
+        return run_id
+    row = con.execute(
+        "SELECT run_id FROM sim_run WHERE status=2 ORDER BY run_id DESC LIMIT 1").fetchone()
+    if row is not None:
+        return row[0]
+    row = con.execute("SELECT MAX(run_id) FROM sim_run").fetchone()
+    return row[0] if row and row[0] is not None else None
+
+
+def summary(con, run_id: int | None = None) -> list[dict]:
+    rid = _resolve_run_id(con, run_id)
+    if rid is None:
+        return []
+    return stats_repo.result_summary(con, rid)
 
 
 def details(con, run_id: int) -> list[dict]:
@@ -119,40 +131,50 @@ def unadmitted(con, run_id: int) -> list[dict]:
     return dicts(con.execute(
         "SELECT s.student_id, s.name AS student_name, s.junior_id, j.school_name AS junior_name,"
         " s.total_score, s.tie_no FROM student s JOIN school j ON j.school_id=s.junior_id"
-        " WHERE NOT EXISTS (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)"
-        " ORDER BY s.total_score DESC, s.tie_no, s.student_id", (run_id,)))
+        " JOIN sim_run r ON r.run_id=? AND s.year=r.year AND s.ver=r.ver"
+        " WHERE s.status=1 AND NOT EXISTS"
+        " (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)"
+        " ORDER BY s.total_score DESC, s.tie_no, s.student_id", (run_id, run_id)))
 
 
-def totals(con) -> dict:
-    r = first(con.execute(
-        "SELECT IFNULL(SUM(plan_cnt),0) AS plans, IFNULL(SUM(eff_quota),0) AS eff,"
-        " IFNULL(SUM(admitted),0) AS admitted, IFNULL(SUM(remain),0) AS remain"
-        " FROM v_result_summary"))
-    init = first(con.execute("SELECT IFNULL(SUM(init_quota),0) AS n FROM plan"))["n"]
-    tin = first(con.execute("SELECT IFNULL(SUM(amount),0) AS n FROM transfer_log"))["n"]
-    return {"plans": r["plans"], "init": init, "tin": tin, "eff": r["eff"],
-            "admitted": r["admitted"], "remain": r["remain"]}
+def totals(con, run_id: int | None = None) -> dict:
+    rid = _resolve_run_id(con, run_id)
+    if rid is None:
+        return {"plans": 0, "init": 0, "tin": 0, "eff": 0, "admitted": 0, "remain": 0}
+    ov = stats_repo.overview(con, rid)
+    return {"plans": ov["plans"], "init": ov["init_quota"], "tin": ov["transfer_in"],
+            "eff": ov["eff_quota"], "admitted": ov["admitted"], "remain": ov["remain"]}
 
 
-def quota_summary(con) -> dict:
-    """双口径名额汇总：区分账面余额（含已转出）与实际最终剩余名额（扣除已转出）。"""
-    t = totals(con)
-    tout = t["tin"]
-    actual_remain = t["remain"] - tout
-    eff = t["eff"]
-    init = t["init"]
-    adm = t["admitted"]
+def quota_summary(con, run_id: int | None = None) -> dict:
+    """统一净有效名额口径的名额汇总：与总览、计划统计、四级统计、导出同源。"""
+    rid = _resolve_run_id(con, run_id)
+    if rid is None:
+        return {
+            "plans": 0, "init_quota": 0, "transfer_in": 0, "transfer_out": 0,
+            "eff_quota": 0, "admitted": 0, "remain": 0, "booked_remain": 0,
+            "actual_remain": 0, "rate": 0, "plan_rate": 0, "actual_rate": 0,
+            "students": 0, "admit_rate": 0, "student_rate": 0,
+        }
+    ov = stats_repo.overview(con, rid)
     return {
-        "plans": t["plans"],
-        "init_quota": init,
-        "transfer_in": t["tin"],
-        "transfer_out": tout,
-        "eff_quota": eff,
-        "admitted": adm,
-        "booked_remain": t["remain"],
-        "actual_remain": actual_remain,
-        "rate": round(adm / eff, 4) if eff else 0,
-        "actual_rate": round(adm / init, 4) if init else 0,
+        "plans": ov["plans"],
+        "init_quota": ov["init_quota"],
+        "transfer_in": ov["transfer_in"],
+        "transfer_out": ov["transfer_out"],
+        "eff_quota": ov["eff_quota"],
+        "net_eff_quota": ov["eff_quota"],
+        "admitted": ov["admitted"],
+        "remain": ov["remain"],
+        # 兼容旧字段：统一为净有效余额，不再输出重复计算的账面余
+        "booked_remain": ov["remain"],
+        "actual_remain": ov["remain"],
+        "rate": ov["rate"],
+        "plan_rate": ov["plan_rate"],
+        "actual_rate": ov["actual_rate"],
+        "students": ov["students"],
+        "admit_rate": ov["admit_rate"],
+        "student_rate": ov["student_rate"],
     }
 
 
@@ -177,42 +199,20 @@ def plan_admissions(con, run_id: int, plan_id: int) -> list[dict]:
 
 
 def school_result(con, run_id: int, school_id: str, batch=None) -> dict:
-    where = ["s.school_id=?"]
-    args: list = [school_id]
-    if batch:
-        where.append("s.batch=?")
-        args.append(batch)
-    summary_rows = dicts(con.execute(
-        "SELECT s.*, IFNULL(tout.amt, 0) AS transfer_out,"
-        " s.remain - IFNULL(tout.amt, 0) AS actual_remain"
-        " FROM v_result_summary s"
-        " LEFT JOIN ("
-        "   SELECT p.school_id, p.batch, SUM(t.amount) AS amt"
-        "     FROM transfer_log t JOIN plan p ON p.plan_id = t.from_plan_id"
-        "    GROUP BY p.school_id, p.batch"
-        " ) tout ON tout.school_id = s.school_id AND tout.batch = s.batch"
-        f" WHERE {' AND '.join(where)} ORDER BY s.batch", args))
-    plan_rows = dicts(con.execute(
-        "SELECT q.*, j.school_name AS junior_name,"
-        " IFNULL(tout.amt, 0) AS transfer_out,"
-        " q.remain - IFNULL(tout.amt, 0) AS actual_remain"
-        " FROM v_plan_quota q"
-        " LEFT JOIN school j ON j.school_id=q.junior_id"
-        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout"
-        "   ON tout.from_plan_id=q.plan_id"
-        " WHERE q.school_id=? ORDER BY q.batch, q.plan_id", (school_id,)))
+    summary_rows = [
+        r for r in stats_repo.result_summary(con, run_id)
+        if r["school_id"] == school_id and (not batch or r["batch"] == batch)
+    ]
+    plan_rows = [
+        r for r in stats_repo.plan_stats(con, run_id)
+        if r["school_id"] == school_id and (not batch or r["batch"] == batch)
+    ]
     return {"school_id": school_id, "summary": summary_rows, "plans": plan_rows}
 
 
 def junior_result(con, run_id: int, junior_id: str) -> dict:
-    rows = dicts(con.execute(
-        "SELECT q.*, s.school_name,"
-        " IFNULL(tout.amt, 0) AS transfer_out,"
-        " q.remain - IFNULL(tout.amt, 0) AS actual_remain"
-        " FROM v_plan_quota q JOIN school s ON s.school_id=q.school_id"
-        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout"
-        "   ON tout.from_plan_id=q.plan_id"
-        " WHERE q.batch=2 AND q.junior_id=? ORDER BY q.school_id", (junior_id,)))
+    rows = [r for r in stats_repo.plan_stats(con, run_id)
+            if r["batch"] == 2 and r.get("junior_id") == junior_id]
     for r in rows:
         r["admissions"] = plan_admissions(con, run_id, r["plan_id"])
     return {"junior_id": junior_id, "plans": rows}

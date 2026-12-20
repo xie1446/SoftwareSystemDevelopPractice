@@ -186,7 +186,7 @@ class ExperimentIn(BaseModel):
 
 
 class GenerateIn(BaseModel):
-    seed: int = 20261214
+    seed: int = Field(20261214, ge=0)
     students: int = Field(2000, ge=10, le=20000)
     high_schools: int = Field(20, ge=1, le=150)
     juniors: int = Field(30, ge=1, le=500)

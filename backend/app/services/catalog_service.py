@@ -2,13 +2,12 @@
 """基础数据服务：学校、计划、考生、自招资格、志愿维护与参数配置。"""
 from __future__ import annotations
 
-import sqlite3
-
 from .. import engine_adapter as engine_api
 from ..core.db import tx
 from ..core.errors import AppError
 from ..repositories import catalog as repo
-from ..repositories.base import dicts, first
+from ..repositories.base import dicts
+from .input_hash import refresh_all_versions, refresh_data_hash
 
 BATCH_CAP = {1: 1, 2: 3, 3: 6, 4: 6}
 PLAN_META = {
@@ -111,14 +110,44 @@ def _check_school_plan_consistency(con, school_id: str, new_vals: dict) -> None:
 
 
 # ---------------------------------------------------------------- 学校
+def _assert_school_can_disable(con, school_id: str) -> None:
+    """学校软删除/停用：存在启用计划或有效引用时拒绝，只允许软删除。"""
+    checks = [
+        ("启用计划", "SELECT plan_id FROM plan WHERE (school_id=? OR junior_id=?) AND status=1 LIMIT 1",
+         (school_id, school_id)),
+        ("考生", "SELECT student_id FROM student WHERE junior_id=? LIMIT 1", (school_id,)),
+        ("志愿", "SELECT student_id FROM volunteer WHERE school_id=? LIMIT 1", (school_id,)),
+        ("自招资格", "SELECT student_id FROM zz_qualification WHERE school_id=? LIMIT 1", (school_id,)),
+    ]
+    for label, sql, args in checks:
+        hit = con.execute(sql, args).fetchone()
+        if hit is not None:
+            raise AppError(
+                "E-CONFLICT",
+                f"学校 {school_id} 仍被{label}引用（{hit[0]}），不能停用/删除；请先调整关联数据",
+                409, {"school_id": school_id, "reference": label, "value": hit[0]})
+
+
 def create_school(con, data: dict) -> dict:
     with tx(con):
         _assert_editable(con)
         vals = _validate_school_values(con, data)
+        school_id = data.get("school_id")
+        if con.execute("SELECT 1 FROM school WHERE school_id=?", (school_id,)).fetchone():
+            raise AppError("E-CONFLICT", f"学校编号 {school_id} 已存在", 409,
+                           {"school_id": school_id})
         payload = dict(data)
         payload.update(recv_batch=vals.get("recv_batch"), zz_flag=vals.get("zz_flag") or 0,
                        total_quota=vals.get("total_quota"))
-        return repo.create_school(con, payload)
+        row = repo.create_school(con, payload)
+        refresh_all_versions(con)
+        return row
+
+
+def list_volunteers(con, student_id: str) -> list[dict]:
+    """按考生查询志愿；考生不存在返回 404，与考生详情接口保持同一资源语义。"""
+    repo.get_student(con, student_id)
+    return repo.list_volunteers(con, student_id)
 
 
 def update_school(con, school_id: str, data: dict) -> dict:
@@ -129,13 +158,20 @@ def update_school(con, school_id: str, data: dict) -> dict:
         diff_keys = {"recv_batch", "zz_flag", "total_quota"}
         if any(k in data and data[k] is not None and data[k] != old.get(k) for k in diff_keys):
             _check_school_plan_consistency(con, school_id, vals)
-        return repo.update_school(con, school_id, data)
+        if data.get("status") == 0 and old.get("status") == 1:
+            _assert_school_can_disable(con, school_id)
+        row = repo.update_school(con, school_id, data)
+        refresh_all_versions(con)
+        return row
 
 
 def delete_school(con, school_id: str) -> dict:
     with tx(con):
         _assert_editable(con)
-        return repo.soft_delete_school(con, school_id)
+        _assert_school_can_disable(con, school_id)
+        row = repo.soft_delete_school(con, school_id)
+        refresh_all_versions(con)
+        return row
 
 
 # ---------------------------------------------------------------- 计划切分
@@ -180,6 +216,8 @@ def preview(con, *, school_id: str, total_quota: int | None = None,
     school = repo.get_school(con, school_id)
     if school["school_type"] != "H":
         raise AppError("E-VAL-001", "只有高中可以设计划")
+    if school.get("status", 1) != 1:
+        raise AppError("E-VAL-001", f"高中 {school_id} 已停用，不能设计划")
     if total_quota is not None and total_quota != school["total_quota"]:
         raise AppError("E-VAL-001",
                        f"计划生成必须使用学校总计划 total_quota={school['total_quota']}，"
@@ -210,10 +248,12 @@ def generate(con, *, year: int, ver: int, school_id: str, total_quota: int | Non
              ctrl_line_b2=None, replace: bool = False) -> dict:
     with tx(con):
         _assert_editable(con, year, ver)
-        return _generate(con, year=year, ver=ver, school_id=school_id,
-                         total_quota=total_quota, zz_flag=zz_flag,
-                         junior_alloc=junior_alloc, ctrl_line_b1=ctrl_line_b1,
-                         ctrl_line_b2=ctrl_line_b2, replace=replace)
+        res = _generate(con, year=year, ver=ver, school_id=school_id,
+                        total_quota=total_quota, zz_flag=zz_flag,
+                        junior_alloc=junior_alloc, ctrl_line_b1=ctrl_line_b1,
+                        ctrl_line_b2=ctrl_line_b2, replace=replace)
+        refresh_data_hash(con, year, ver)
+        return res
 
 
 def _generate(con, *, year, ver, school_id, total_quota, zz_flag, junior_alloc,
@@ -221,6 +261,8 @@ def _generate(con, *, year, ver, school_id, total_quota, zz_flag, junior_alloc,
     school = repo.get_school(con, school_id)
     if school["school_type"] != "H":
         raise AppError("E-VAL-001", "只有高中可以设计划")
+    if school.get("status", 1) != 1:
+        raise AppError("E-VAL-001", f"高中 {school_id} 已停用，不能生成计划")
     if total_quota is not None and total_quota != school["total_quota"]:
         raise AppError("E-VAL-001",
                        f"计划生成必须使用学校 total_quota={school['total_quota']}，不接受独立值 {total_quota}")
@@ -264,9 +306,9 @@ def _generate(con, *, year, ver, school_id, total_quota, zz_flag, junior_alloc,
         if x["junior_id"] in seen_j:
             raise AppError("E-VAL-001", f"二批子计划初中重复：{x['junior_id']}")
         seen_j.add(x["junior_id"])
-        if not con.execute("SELECT 1 FROM school WHERE school_id=? AND school_type='J'",
+        if not con.execute("SELECT 1 FROM school WHERE school_id=? AND school_type='J' AND status=1",
                            (x["junior_id"],)).fetchone():
-            raise AppError("E-VAL-001", f"初中 {x['junior_id']} 不存在或不是 J 类学校")
+            raise AppError("E-VAL-001", f"初中 {x['junior_id']} 不存在、不是 J 类学校或已停用")
 
     # 默认计划控制线必须为 L；显式传入值时不得低于 L
     ctrl1 = ver_row["base_l"] if ctrl_line_b1 is None else ctrl_line_b1
@@ -301,6 +343,8 @@ def _plan_relation_error(con, data: dict, L: int, exclude_plan_id=None) -> None:
     school = repo.get_school(con, data["school_id"])
     if school["school_type"] != "H":
         raise AppError("E-VAL-001", f"{data['school_id']} 不是高中，不能设计划")
+    if school.get("status", 1) != 1:
+        raise AppError("E-VAL-001", f"高中 {data['school_id']} 已停用，不能关联新计划")
     batch, cat = data["batch"], data["category"]
     if (batch, cat) not in PLAN_META:
         raise AppError("E-VAL-001", f"批次 {batch} 与类别 {cat} 不匹配")
@@ -317,9 +361,11 @@ def _plan_relation_error(con, data: dict, L: int, exclude_plan_id=None) -> None:
     if cat == "MB":
         if not jr:
             raise AppError("E-VAL-001", "第二批名额分配子计划必须填写 junior_id")
-        j = con.execute("SELECT 1 FROM school WHERE school_id=? AND school_type='J'", (jr,)).fetchone()
+        j = con.execute(
+            "SELECT 1 FROM school WHERE school_id=? AND school_type='J' AND status=1",
+            (jr,)).fetchone()
         if not j:
-            raise AppError("E-VAL-001", f"初中 {jr} 不存在或不是 J 类学校")
+            raise AppError("E-VAL-001", f"初中 {jr} 不存在、不是 J 类学校或已停用")
     elif jr:
         raise AppError("E-VAL-001", "只有第二批 MB 子计划可以填写 junior_id")
     if data["init_quota"] is None or data["init_quota"] < 0:
@@ -328,33 +374,66 @@ def _plan_relation_error(con, data: dict, L: int, exclude_plan_id=None) -> None:
         raise AppError("E-VAL-001", f"计划控制线不得低于 L={L}")
     if data.get("status", 1) not in (0, 1):
         raise AppError("E-VAL-001", "计划状态 status 只能为 0 或 1")
-    if cat == "MB":
-        q = ("SELECT plan_id FROM plan WHERE year=? AND ver=? AND school_id=? AND batch=2"
-             " AND junior_id=?")
-        args = [data["year"], data["ver"], data["school_id"], jr]
-        if exclude_plan_id is not None:
-            q += " AND plan_id<>?"
-            args.append(exclude_plan_id)
-        if con.execute(q, args).fetchone():
-            raise AppError("E-CONFLICT", f"{data['school_id']} 二批子计划初中 {jr} 已存在", 409)
+    if data.get("parent_id") is not None:
+        raise AppError("E-VAL-001",
+                       "计划模型为扁平批次计划：parent_id 必须为空，二批子计划通过 junior_id 关联")
+    q = ("SELECT plan_id FROM plan WHERE year=? AND ver=? AND school_id=? AND batch=?"
+         " AND category=? AND IFNULL(junior_id,'-')=?")
+    args = [data["year"], data["ver"], data["school_id"], batch, cat, jr if jr else "-"]
+    if exclude_plan_id is not None:
+        q += " AND plan_id<>?"
+        args.append(exclude_plan_id)
+    if con.execute(q, args).fetchone():
+        raise AppError("E-CONFLICT",
+                       f"{data['school_id']} 在 {data['year']}-V{data['ver']} 的第 {batch} 批"
+                       f" {cat} 计划已存在（年度/高中/批次/类别/生源初中唯一）", 409)
 
 
 def create_plan(con, data: dict) -> dict:
     with tx(con):
         _assert_editable(con, data["year"], data["ver"])
-        ver_row, L = _version_l(con, data["year"], data["ver"])
+        _, L = _version_l(con, data["year"], data["ver"])
         payload = {"year": data["year"], "ver": data["ver"], "school_id": data["school_id"],
                    "batch": data["batch"], "category": data["category"],
                    "junior_id": data.get("junior_id"), "init_quota": data["init_quota"],
-                   "ctrl_line": data.get("ctrl_line", L), "parent_id": data.get("parent_id"),
+                   "ctrl_line": (data["ctrl_line"] if data.get("ctrl_line") is not None else L),
+                   "parent_id": data.get("parent_id"),
                    "status": data.get("status", 1)}
         _plan_relation_error(con, payload, L)
-        return repo.create_plan(con, payload)
+        row = repo.create_plan(con, payload)
+        refresh_data_hash(con, data["year"], data["ver"])
+        return row
 
 
 def update_plan(con, plan_id: int, data: dict) -> dict:
     with tx(con):
         old = repo.get_plan_raw(con, plan_id)
+        refs = repo.plan_reference_count(con, plan_id)
+        changed = {k for k in ("init_quota", "ctrl_line", "status", "junior_id")
+                   if k in data and data[k] is not None and old.get(k) != data[k]}
+        if "status" in data and data["status"] is not None and data["status"] not in (0, 1):
+            raise AppError("E-VAL-001", "计划状态 status 只能为 0 或 1")
+        if data.get("parent_id") is not None:
+            raise AppError("E-VAL-001",
+                           "计划模型为扁平批次计划：parent_id 必须为空，二批子计划通过 junior_id 关联")
+        if refs > 0:
+            if changed - {"status"}:
+                raise AppError("E-CONFLICT",
+                               "已有历史引用的计划只能停用（status=0），不能修改名额/控制线/初中", 409)
+            if data.get("status") is not None and data.get("status") != old["status"]:
+                if con.execute(
+                        "SELECT 1 FROM sim_run WHERE year=? AND ver=? AND status=1 LIMIT 1",
+                        (old["year"], old["ver"])).fetchone():
+                    raise AppError("E-CONFLICT",
+                                   "数据版本正在运行投档，运行期间不能修改或停用计划；请等待运行结束",
+                                   409, {"plan_id": plan_id})
+            if old["status"] == 0 and data.get("status") == 1:
+                raise AppError("E-CONFLICT", "已有历史引用的计划只能停用，不能重新启用", 409)
+            if "status" in data and data["status"] is not None:
+                row = repo.update_plan(con, plan_id, {"status": data["status"]})
+                refresh_data_hash(con, old["year"], old["ver"])
+                return row
+            return repo.get_plan_raw(con, plan_id)
         _assert_editable(con, old["year"], old["ver"])
         _, L = _version_l(con, old["year"], old["ver"])
         merged = dict(old)
@@ -362,23 +441,29 @@ def update_plan(con, plan_id: int, data: dict) -> dict:
             if k in data:
                 merged[k] = data[k]
         _plan_relation_error(con, merged, L, exclude_plan_id=plan_id)
-        if repo.plan_reference_count(con, plan_id) > 0:
-            allowed = {"status"}
-            changed = {k for k, v in data.items() if v is not None and old.get(k) != v}
-            if changed - allowed:
-                raise AppError("E-CONFLICT", "已有历史引用的计划只能停用（status=0），不能修改名额/控制线/初中", 409)
-        return repo.update_plan(con, plan_id, data)
+        row = repo.update_plan(con, plan_id, data)
+        refresh_data_hash(con, old["year"], old["ver"])
+        return row
 
 
 def delete_plan(con, plan_id: int) -> dict:
     with tx(con):
         old = repo.get_plan_raw(con, plan_id)
-        _assert_editable(con, old["year"], old["ver"])
         if repo.plan_reference_count(con, plan_id) > 0:
+            if old.get("status", 1) != 0 and con.execute(
+                    "SELECT 1 FROM sim_run WHERE year=? AND ver=? AND status=1 LIMIT 1",
+                    (old["year"], old["ver"])).fetchone():
+                raise AppError("E-CONFLICT",
+                               "数据版本正在运行投档，运行期间不能停用计划；请等待运行结束",
+                               409, {"plan_id": plan_id})
             repo.update_plan(con, plan_id, {"status": 0})
+            refresh_data_hash(con, old["year"], old["ver"])
             return {"plan_id": plan_id, "deleted": False, "action": "disabled",
                     "message": "计划已被历史运行引用，已停用而非物理删除"}
-        return repo.delete_plan(con, plan_id)
+        _assert_editable(con, old["year"], old["ver"])
+        res = repo.delete_plan(con, plan_id)
+        refresh_data_hash(con, old["year"], old["ver"])
+        return res
 
 
 # ---------------------------------------------------------------- 考生
@@ -389,10 +474,10 @@ def _validate_student_values(con, data: dict, existing: dict | None = None) -> d
         raise AppError("E-VAL-001", "student_id 不能为空")
     if not cur.get("name"):
         raise AppError("E-VAL-001", "考生姓名不能为空")
-    j = con.execute("SELECT 1 FROM school WHERE school_id=? AND school_type='J'",
+    j = con.execute("SELECT 1 FROM school WHERE school_id=? AND school_type='J' AND status=1",
                     (cur.get("junior_id"),)).fetchone()
     if not j:
-        raise AppError("E-VAL-001", f"初中 {cur.get('junior_id')} 不存在或不是 J 类学校")
+        raise AppError("E-VAL-001", f"初中 {cur.get('junior_id')} 不存在、不是 J 类学校或已停用")
     score = cur.get("total_score")
     if score is None or not isinstance(score, int) or score < 0 or score > 810:
         raise AppError("E-VAL-001", "总分 total_score 必须为 0—810 的整数")
@@ -401,6 +486,18 @@ def _validate_student_values(con, data: dict, existing: dict | None = None) -> d
         raise AppError("E-VAL-001", "同分序号 tie_no 必须为正整数")
     if cur.get("status", 1) not in (0, 1):
         raise AppError("E-VAL-001", "status 必须为 0 或 1")
+    sid = cur.get("student_id")
+    if sid and cur.get("year") is not None and cur.get("ver") is not None:
+        dup = con.execute(
+            "SELECT student_id FROM student WHERE year=? AND ver=? AND total_score=?"
+            " AND tie_no=? AND student_id<>?",
+            (cur["year"], cur["ver"], score, tie, sid)).fetchone()
+        if dup:
+            raise AppError(
+                "E-CONFLICT",
+                f"同分序号 {tie}（总分 {score}）已被考生 {dup[0]} 占用，同一总分内同分序号必须唯一",
+                409, {"student_id": sid, "total_score": score, "tie_no": tie,
+                      "conflict_student_id": dup[0]})
     return cur
 
 
@@ -411,7 +508,9 @@ def create_student(con, data: dict) -> dict:
         if repo_student_exists(con, data["student_id"]):
             raise AppError("E-CONFLICT", f"考生 {data['student_id']} 已存在", 409)
         vals = _validate_student_values(con, data)
-        return repo.create_student(con, vals)
+        row = repo.create_student(con, vals)
+        refresh_data_hash(con, data["year"], data["ver"])
+        return row
 
 
 def update_student(con, student_id: str, data: dict) -> dict:
@@ -422,15 +521,19 @@ def update_student(con, student_id: str, data: dict) -> dict:
         for k in ("name", "junior_id", "total_score", "tie_no", "status"):
             if k in data:
                 vals[k] = data[k]
-        return repo.update_student(con, student_id, {k: vals[k] for k in
-                                                      ("name", "junior_id", "total_score", "tie_no", "status")})
+        row = repo.update_student(con, student_id, {k: vals[k] for k in
+                                                     ("name", "junior_id", "total_score", "tie_no", "status")})
+        refresh_data_hash(con, old["year"], old["ver"])
+        return row
 
 
 def delete_student(con, student_id: str) -> dict:
     with tx(con):
         old = repo.get_student(con, student_id)
         _assert_editable(con, old["year"], old["ver"])
-        return repo.delete_student(con, student_id)
+        res = repo.delete_student(con, student_id)
+        refresh_data_hash(con, old["year"], old["ver"])
+        return res
 
 
 def repo_student_exists(con, student_id: str) -> bool:
@@ -444,6 +547,8 @@ def _validate_qualification(con, student_id: str, school_id: str, data: dict,
     sch = repo.get_school(con, school_id)
     if sch["school_type"] != "H":
         raise AppError("E-VAL-001", "自招资格只能指向高中")
+    if sch.get("status", 1) != 1:
+        raise AppError("E-VAL-001", f"高中 {school_id} 已停用，不能关联自招资格")
     merged = dict(existing or {})
     merged.update({k: v for k, v in data.items() if v is not None})
     rank = merged.get("rank_no")
@@ -471,7 +576,9 @@ def create_qualification(con, data: dict) -> dict:
                        (data["student_id"], data["school_id"])).fetchone():
             raise AppError("E-CONFLICT", "该考生自招资格已存在", 409)
         vals = _validate_qualification(con, data["student_id"], data["school_id"], data)
-        return repo.create_qualification(con, vals)
+        row = repo.create_qualification(con, vals)
+        refresh_data_hash(con, stu["year"], stu["ver"])
+        return row
 
 
 def update_qualification(con, student_id: str, school_id: str, data: dict) -> dict:
@@ -481,14 +588,18 @@ def update_qualification(con, student_id: str, school_id: str, data: dict) -> di
         old = repo.get_qualification(con, student_id, school_id)
         vals = _validate_qualification(con, student_id, school_id, data, old)
         payload = {k: vals[k] for k in ("qual_status", "rank_no", "score_snapshot")}
-        return repo.update_qualification(con, student_id, school_id, payload)
+        row = repo.update_qualification(con, student_id, school_id, payload)
+        refresh_data_hash(con, stu["year"], stu["ver"])
+        return row
 
 
 def delete_qualification(con, student_id: str, school_id: str) -> dict:
     with tx(con):
         stu = repo.get_student(con, student_id)
         _assert_editable(con, stu["year"], stu["ver"])
-        return repo.delete_qualification(con, student_id, school_id)
+        res = repo.delete_qualification(con, student_id, school_id)
+        refresh_data_hash(con, stu["year"], stu["ver"])
+        return res
 
 
 # ---------------------------------------------------------------- 志愿
@@ -498,6 +609,8 @@ def _validate_volunteer(con, student_id: str, batch: int, vol_no: int, school_id
     sch = repo.get_school(con, school_id)
     if sch["school_type"] != "H":
         raise AppError("E-VAL-001", "志愿目标学校必须是高中")
+    if sch.get("status", 1) != 1:
+        raise AppError("E-VAL-001", f"高中 {school_id} 已停用，不能填报或修改为其志愿")
     if batch not in BATCH_CAP:
         raise AppError("E-VAL-001", "志愿批次必须为 1—4")
     if vol_no < 1 or vol_no > BATCH_CAP[batch]:
@@ -543,6 +656,7 @@ def create_volunteer(con, data: dict) -> dict:
         payload, warnings = _validate_volunteer(con, data["student_id"], data["batch"],
                                                  data["vol_no"], data["school_id"])
         row = repo.create_volunteer(con, payload)
+        refresh_data_hash(con, stu["year"], stu["ver"])
         if warnings:
             row["warnings"] = warnings
         return row
@@ -557,8 +671,9 @@ def update_volunteer(con, student_id: str, batch: int, vol_no: int, data: dict) 
         payload, warnings = _validate_volunteer(con, student_id, batch, vol_no, target_school,
                                                 exclude_self=True)
         row = repo.update_volunteer(con, student_id, batch, vol_no,
-                                    {"school_id": target_school,
+                                    {"school_id": target_school, "valid_flag": 1,
                                      "invalid_reason": payload["invalid_reason"]})
+        refresh_data_hash(con, stu["year"], stu["ver"])
         if warnings:
             row["warnings"] = warnings
         return row
@@ -568,7 +683,9 @@ def delete_volunteer(con, student_id: str, batch: int, vol_no: int) -> dict:
     with tx(con):
         stu = repo.get_student(con, student_id)
         _assert_editable(con, stu["year"], stu["ver"])
-        return repo.delete_volunteer(con, student_id, batch, vol_no)
+        res = repo.delete_volunteer(con, student_id, batch, vol_no)
+        refresh_data_hash(con, stu["year"], stu["ver"])
+        return res
 
 
 # ---------------------------------------------------------------- 版本参数配置
@@ -607,6 +724,10 @@ def create_version(con, data: dict) -> dict:
         if con.execute("SELECT 1 FROM sys_version WHERE year=? AND ver=?",
                        (data["year"], data["ver"])).fetchone():
             raise AppError("E-CONFLICT", f"版本 {data['year']}-V{data['ver']} 已存在", 409)
+        if con.execute("SELECT 1 FROM sys_version LIMIT 1").fetchone():
+            raise AppError("E-CONFLICT",
+                           "同一数据库仅支持一个数据版本；新增数据版本请使用独立的版本库文件"
+                           "并在系统管理中切换，避免同库多版本口径混用", 409)
         merged = {k: data.get(k) for k in ("base_l", "base_g1", "grad_step", "grad_cnt",
                                           "ctrl_b1", "ctrl_b2", "ctrl_b3", "ctrl_b4",
                                           "zz_rate", "p2_rate", "status")}
@@ -615,7 +736,9 @@ def create_version(con, data: dict) -> dict:
         payload.update({k: vals[k] for k in ("base_l", "base_g1", "grad_step", "grad_cnt",
                                              "ctrl_b1", "ctrl_b2", "ctrl_b3", "ctrl_b4",
                                              "zz_rate", "p2_rate", "status")})
-        return repo.create_version(con, payload)
+        row = repo.create_version(con, payload)
+        refresh_data_hash(con, data["year"], data["ver"])
+        return row
 
 
 def update_version(con, year: int, ver: int, data: dict) -> dict:
@@ -637,4 +760,6 @@ def update_version(con, year: int, ver: int, data: dict) -> dict:
             payload["remark"] = f"{old['remark']}；{note}"
         else:
             payload["remark"] = note
-        return repo.update_version(con, year, ver, payload)
+        row = repo.update_version(con, year, ver, payload)
+        refresh_data_hash(con, year, ver)
+        return row

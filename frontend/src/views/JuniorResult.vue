@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get } from '../api/http'
 import { useAsync } from '../composables/useAsync'
@@ -71,6 +71,17 @@ function text(v: unknown) {
   return v === null || v === undefined || v === '' ? '无' : String(v)
 }
 
+watch(() => [route.query.run_id, route.query.batch], ([qRun, qBatch]) => {
+  const nextRun = qRun ? Number(qRun) : null
+  const nextBatch = qBatch ? Number(qBatch) : null
+  if (nextRun !== runId.value || nextBatch !== batch.value) {
+    runId.value = nextRun
+    batch.value = nextBatch
+    page.value = 1
+    void detail.run()
+  }
+})
+
 onMounted(async () => {
   await runs.run()
   await detail.run()
@@ -114,8 +125,7 @@ onMounted(async () => {
             <el-table-column prop="school_name" label="高中名称" min-width="130" />
             <el-table-column prop="init_quota" label="名额" width="70" />
             <el-table-column prop="admitted" label="录取" width="70" />
-            <el-table-column prop="remain" label="账面余" width="75" />
-            <el-table-column prop="actual_remain" label="实际余" width="75" />
+            <el-table-column prop="remain" label="净余额" width="75" />
             <el-table-column label="最低分" width="80">
               <template #default="{ row }">{{ text(row.min_score) }}</template>
             </el-table-column>

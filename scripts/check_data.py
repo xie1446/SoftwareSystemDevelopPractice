@@ -52,8 +52,11 @@ CHECKS = [
           JOIN school sc ON sc.school_id = p.school_id
          WHERE p.batch = 1 AND sc.zz_flag = 0
     """),
-    ("V-08", "计划控制线低于最低控制线 600", "警告", """
-        SELECT plan_id, school_id, batch, ctrl_line FROM plan WHERE ctrl_line < 600
+    ("V-08", "计划控制线低于当前版本最低控制线 L", "警告", """
+        SELECT p.plan_id, p.school_id, p.batch, p.ctrl_line, v.base_l
+          FROM plan p
+          JOIN sys_version v ON v.year = p.year AND v.ver = p.ver
+         WHERE p.ctrl_line < v.base_l
     """),
     ("V-05", "二批志愿指向的高中无对应初中子计划", "警告", """
         SELECT v.student_id, v.school_id FROM volunteer v
@@ -66,12 +69,22 @@ CHECKS = [
 ]
 
 
-def main() -> int:
-    if not DB_PATH.exists():
-        print(f"[err ] 找不到数据库 {DB_PATH}")
+def main(argv: list[str] | None = None) -> int:
+    args = [] if argv is None else list(argv)
+    db_path = DB_PATH
+    if args:
+        if len(args) == 2 and args[0] == "--db":
+            db_path = pathlib.Path(args[1])
+        elif len(args) == 1 and args[0].startswith("--db="):
+            db_path = pathlib.Path(args[0].split("=", 1)[1])
+        else:
+            print("[err ] 用法：scripts/check_data.py [--db PATH]")
+            return 2
+    if not db_path.exists():
+        print(f"[err ] 找不到数据库 {db_path}")
         return 1
 
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(db_path)
     con.execute("PRAGMA foreign_keys = ON")
     bad = 0
     try:
@@ -101,4 +114,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

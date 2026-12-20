@@ -91,11 +91,15 @@ function text(v: unknown) {
   return v === null || v === undefined || v === '' ? '无' : String(v)
 }
 
-watch(() => route.query.run_id, (q) => {
-  if (q) runId.value = Number(q)
-})
-watch(() => route.query.batch, (q) => {
-  batch.value = q ? Number(q) : null
+watch(() => [route.query.run_id, route.query.batch], ([qRun, qBatch]) => {
+  const nextRun = qRun ? Number(qRun) : null
+  const nextBatch = qBatch ? Number(qBatch) : null
+  if (nextRun !== runId.value || nextBatch !== batch.value) {
+    runId.value = nextRun
+    batch.value = nextBatch
+    page.value = 1
+    void detail.run()
+  }
 })
 
 onMounted(async () => {
@@ -141,20 +145,16 @@ onMounted(async () => {
             <div class="metric-value">{{ detail.data.value.totals.plan_cnt }}</div>
           </div>
           <div class="metric">
-            <div class="metric-label">有效名额</div>
+            <div class="metric-label">净有效名额</div>
             <div class="metric-value">{{ detail.data.value.totals.eff_quota }}</div>
           </div>
           <div class="metric">
             <div class="metric-label">已录取</div>
             <div class="metric-value">{{ detail.data.value.totals.admitted }}</div>
           </div>
-          <div class="metric">
-            <div class="metric-label">账面余额</div>
-            <div class="metric-value">{{ detail.data.value.totals.remain }}</div>
-          </div>
           <div class="metric highlight">
-            <div class="metric-label">实际剩余（扣转出）</div>
-            <div class="metric-value">{{ detail.data.value.totals.actual_remain }}</div>
+            <div class="metric-label">净余额</div>
+            <div class="metric-value">{{ detail.data.value.totals.remain }}</div>
           </div>
         </div>
 
@@ -163,11 +163,10 @@ onMounted(async () => {
           <el-table :data="summary" size="small">
             <el-table-column prop="batch" label="批次" width="70" />
             <el-table-column prop="plan_cnt" label="计划数" width="80" />
-            <el-table-column prop="eff_quota" label="有效名额" width="90" />
+            <el-table-column prop="eff_quota" label="净有效名额" width="95" />
             <el-table-column prop="admitted" label="录取" width="70" />
             <el-table-column prop="transfer_out" label="转出" width="70" />
-            <el-table-column prop="remain" label="账面余" width="75" />
-            <el-table-column prop="actual_remain" label="实际余" width="75" />
+            <el-table-column prop="remain" label="净余额" width="75" />
             <el-table-column label="最低分" width="80">
               <template #default="{ row }">{{ text(row.min_score) }}</template>
             </el-table-column>
@@ -190,10 +189,9 @@ onMounted(async () => {
             <el-table-column prop="init_quota" label="初始" width="70" />
             <el-table-column prop="transfer_in" label="转入" width="70" />
             <el-table-column prop="transfer_out" label="转出" width="70" />
-            <el-table-column prop="eff_quota" label="有效" width="70" />
+            <el-table-column prop="eff_quota" label="净有效" width="75" />
             <el-table-column prop="admitted" label="录取" width="70" />
-            <el-table-column prop="remain" label="账面余" width="75" />
-            <el-table-column prop="actual_remain" label="实际余" width="75" />
+            <el-table-column prop="remain" label="净余额" width="75" />
             <el-table-column label="最低分" width="80">
               <template #default="{ row }">{{ text(row.min_score) }}</template>
             </el-table-column>

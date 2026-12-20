@@ -20,6 +20,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 try:                       # GBK 控制台下特殊字符不应让程序崩掉
     sys.stdout.reconfigure(errors="replace")
 except Exception:          # 已重定向或老版本解释器时忽略
@@ -28,7 +29,11 @@ except Exception:          # 已重定向或老版本解释器时忽略
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DB = ROOT / "data" / "zk_sim.db"
+# 一键质检只在进程级临时副本库上建库/灌数/投档，绝不覆盖或清理 data/zk_sim.db
+# 中的真实运行数据与历史快照（曾因直接执行默认脚本误清空运行库）。
+_LIVE_DB = ROOT / "data" / "zk_sim.db"
+_QC_TMP = tempfile.TemporaryDirectory(prefix="zk_qc_")
+DB = pathlib.Path(_QC_TMP.name) / "zk_sim.db"
 DOC = ROOT / "docs" / "02_建模与预测试阶段说明书_V1.0.docx"
 SCHEMA = ROOT / "sql" / "schema.sql"
 EXPECT = ROOT / "tests" / "expect"
@@ -74,11 +79,11 @@ def q(sql, args=()):
 
 
 print("=" * 76)
-print("阶段二一键质检　Python", sys.version.split()[0], "　库", DB.name)
+print("阶段二一键质检　Python", sys.version.split()[0], "　库", DB.name, "（临时副本）")
 print("=" * 76)
 
 # ---------------------------------------------------------------- 1 建库（查库判定）
-rc, out = run(["scripts/init_db.py"])
+rc, out = run(["scripts/init_db.py", "--db", str(DB)])
 con = sqlite3.connect(DB)
 try:
     n_tab = con.execute("select count(*) from sqlite_master"
@@ -99,8 +104,8 @@ record("1 空库建表（MS2）", ok,
        if ok else f"表 {n_tab} / 视图 {n_view} / 外键 {n_fk} / 索引 {n_idx}；init_db 退出码 {rc}：{tail(out)}")
 
 # ---------------------------------------------------------------- 2 灌数 + 导入校验
-rc_seed, out_seed = run(["scripts/seed.py"])
-rc_chk, out_chk = run(["scripts/check_data.py"])
+rc_seed, out_seed = run(["scripts/seed.py", "--db", str(DB)])
+rc_chk, out_chk = run(["scripts/check_data.py", "--db", str(DB)])
 n_stu = q("select count(*) from student")[0][0]
 n_plan = q("select count(*) from plan")[0][0]
 n_vol = q("select count(*) from volunteer")[0][0]
@@ -114,7 +119,7 @@ record("2 小数据集（MS3）", ok,
                   f"seed {rc_seed} / check {rc_chk}：{tail(out_chk or out_seed)}")
 
 # ---------------------------------------------------------------- 3 投档 + 断言（直接调函数）
-rc_batch, out_batch = run(["engine/batch.py"])
+rc_batch, out_batch = run(["engine/batch.py", "--db", str(DB)])
 run_id = q("select max(run_id) from sim_run")[0][0]
 status = q("select status from sim_run where run_id=?", (run_id,))[0][0]
 n_adm = q("select count(*) from admission where run_id=?", (run_id,))[0][0]
@@ -162,6 +167,8 @@ record("5 S01 / S02 / S04 / S07（MS4）", ok,
 
 # ---------------------------------------------------------------- 6 重跑一致性（直接调 main，避开编码）
 from scripts import rerun_check  # noqa: E402
+
+rerun_check.DB_PATH = DB
 
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
@@ -325,4 +332,5 @@ if fail_detail:
     for f in fail_detail:
         print("  -", f)
 print("=" * 76)
+_QC_TMP.cleanup()
 sys.exit(0 if n_fail == 0 else 1)

@@ -29,6 +29,7 @@ const overview = useAsync(async () => {
     booked_remain: number
     actual_remain: number
     rate: number
+    plan_rate: number
     actual_rate: number
     students: number
     unadmitted: number
@@ -218,44 +219,46 @@ onMounted(async () => {
       <template v-if="overview.data.value">
         <div class="card-grid">
           <div class="metric">
-            <div class="metric-label">初始招生名额</div>
+            <div class="metric-label">计划初始总额</div>
             <div class="metric-value">{{ overview.data.value.init_quota }}</div>
-            <div class="metric-sub">全市总计划</div>
+            <div class="metric-sub">全市总计划（初始名额）</div>
           </div>
           <div class="metric">
-            <div class="metric-label">内部结转名额</div>
-            <div class="metric-value">{{ overview.data.value.transfer_out }}</div>
-            <div class="metric-sub">一、二批转入三批</div>
+            <div class="metric-label">调入 / 调出名额</div>
+            <div class="metric-value">{{ overview.data.value.transfer_in }} / {{ overview.data.value.transfer_out }}</div>
+            <div class="metric-sub">校内一二批结转到三批：调入合计 / 调出合计</div>
           </div>
           <div class="metric">
-            <div class="metric-label">最终录取人数</div>
+            <div class="metric-label">净有效招生计划</div>
+            <div class="metric-value">{{ overview.data.value.eff_quota }}</div>
+            <div class="metric-sub">初始 {{ overview.data.value.init_quota }} + 调入 {{ overview.data.value.transfer_in }} − 调出 {{ overview.data.value.transfer_out }}</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">已录取人数</div>
             <div class="metric-value">{{ overview.data.value.admitted }}</div>
             <div class="metric-sub">考生总数 {{ overview.data.value.students }} / 未录 {{ overview.data.value.unadmitted }}</div>
           </div>
           <div class="metric highlight">
-            <div class="metric-label">实际剩余名额</div>
-            <div class="metric-value">{{ overview.data.value.actual_remain }}</div>
-            <div class="metric-sub">初始 {{ overview.data.value.init_quota }} − 录取 {{ overview.data.value.admitted }}</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">账面余额（含已转出）</div>
+            <div class="metric-label">净余额</div>
             <div class="metric-value">{{ overview.data.value.remain }}</div>
-            <div class="metric-sub">有效 {{ overview.data.value.eff_quota }} − 录取 {{ overview.data.value.admitted }}</div>
+            <div class="metric-sub">净有效招生计划 {{ overview.data.value.eff_quota }} − 已录取 {{ overview.data.value.admitted }}</div>
           </div>
           <div class="metric">
-            <div class="metric-label">实际名额完成率</div>
-            <div class="metric-value">{{ (overview.data.value.actual_rate * 100).toFixed(1) }}%</div>
-            <div class="metric-sub">有效口径 {{ (overview.data.value.rate * 100).toFixed(1) }}%</div>
+            <div class="metric-label">按计划录取率 / 按考生录取率</div>
+            <div class="metric-value">{{ (overview.data.value.plan_rate * 100).toFixed(1) }}% / {{ (overview.data.value.admit_rate * 100).toFixed(1) }}%</div>
+            <div class="metric-sub">按计划：录取 / 净有效名额；按考生：录取 / 考生总数</div>
           </div>
         </div>
 
         <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
           <template #title>
-            名额口径说明：全市初始名额 <b>{{ overview.data.value.init_quota }}</b>，其中一、二批向三批内部结转
-            <b>{{ overview.data.value.transfer_out }}</b> 个名额（计划有效名额合计
-            {{ overview.data.value.eff_quota }}）。按计划账面统计余额为
-            <b>{{ overview.data.value.remain }}</b>，扣除已转出的 {{ overview.data.value.transfer_out }} 个名额后，
-            <b>实际最终剩余名额为 {{ overview.data.value.actual_remain }}</b>（满足 初始名额 = 最终录取 + 实际剩余）。
+            名额口径说明：计划初始总额 <b>{{ overview.data.value.init_quota }}</b>，调入
+            <b>{{ overview.data.value.transfer_in }}</b>、调出 <b>{{ overview.data.value.transfer_out }}</b>，
+            <b>净有效招生计划 {{ overview.data.value.eff_quota }}</b>（初始 + 调入 − 调出，不再重复累加结转名额）。
+            已录取 <b>{{ overview.data.value.admitted }}</b>，<b>净余额 {{ overview.data.value.remain }}</b>
+            （净有效 − 已录取 = 初始 − 已录取，满足调出转入守恒）。
+            按计划录取率 {{ (overview.data.value.plan_rate * 100).toFixed(1) }}%（录取 / 净有效计划），
+            按考生录取率 {{ (overview.data.value.admit_rate * 100).toFixed(1) }}%（录取 / 考生总数）。
           </template>
         </el-alert>
       </template>
@@ -330,10 +333,9 @@ onMounted(async () => {
           <el-table-column v-if="levelTab === 'plan' || levelTab === 'school_batch_category'" prop="category" label="类别" width="65" />
           <el-table-column v-if="levelTab === 'plan'" prop="junior_name" label="初中" min-width="110" />
           <el-table-column prop="plan_cnt" label="计划数" width="75" />
-          <el-table-column prop="eff_quota" label="有效名额" width="85" />
+          <el-table-column prop="eff_quota" label="净有效名额" width="100" />
           <el-table-column prop="admitted" label="录取" width="70" />
-          <el-table-column prop="remain" label="账面余" width="75" />
-          <el-table-column prop="actual_remain" label="实际余" width="75" />
+          <el-table-column prop="remain" label="净余额" width="75" />
           <el-table-column label="最低分" width="80">
             <template #default="{ row }">{{ text(row.min_score) }}</template>
           </el-table-column>
@@ -360,7 +362,7 @@ onMounted(async () => {
     </div>
 
     <div class="section">
-      <h3 class="section-title">计划明细（双口径余额 + 最低分 / 末位考生）</h3>
+      <h3 class="section-title">计划明细（净有效名额 + 最低分 / 末位考生）</h3>
       <PageState :loading="plans.loading.value" :error="plans.error.value" :empty="!plans.data.value?.length">
         <el-table :data="plans.data.value ?? []" size="small" max-height="420">
           <el-table-column label="ID" width="70">
@@ -375,10 +377,9 @@ onMounted(async () => {
           <el-table-column prop="init_quota" label="初始" width="70" />
           <el-table-column prop="transfer_in" label="转入" width="70" />
           <el-table-column prop="transfer_out" label="转出" width="70" />
-          <el-table-column prop="eff_quota" label="有效" width="70" />
+          <el-table-column prop="eff_quota" label="净有效" width="70" />
           <el-table-column prop="admitted" label="录取" width="70" />
-          <el-table-column prop="remain" label="账面余" width="75" />
-          <el-table-column prop="actual_remain" label="实际余" width="75" />
+          <el-table-column prop="remain" label="净余额" width="75" />
           <el-table-column label="最低分" width="80">
             <template #default="{ row }">{{ text(row.min_score) }}</template>
           </el-table-column>

@@ -6,7 +6,7 @@
   - 目标：本校第三批统招计划
   - 只在批二结束后执行一次；第三、四批的余缺不再互转
   - 幂等：主键 (run_id, from_plan_id, to_plan_id) 保证同一来源对同一目标只转一次
-  - 转出不改来源计划的账面余额，只记 transfer_log；转出后余额 = remain − 转出
+  - 转出记 transfer_log，并从来源计划净有效名额中扣除；转出后余额 = 初始 + 调入 − 转出 − 已录取
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ def run_transfer(con: sqlite3.Connection, run_id: int, book: QuotaBook,
             if cur.rowcount == 0:       # 幂等命中，已转过，不重复加名额
                 continue
             seq += 1
+            book.add_transfer_out(src["plan_id"], amount)
             book.add_transfer_in(tgt["plan_id"], amount)
             con.execute(
                 "INSERT INTO bid_log (run_id, batch, grad_no, vol_no, plan_id, student_id,"

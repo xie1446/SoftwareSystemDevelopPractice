@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { exportUrl, get } from '../api/http'
 import { useAsync } from '../composables/useAsync'
@@ -7,7 +7,7 @@ import PageState from '../components/PageState.vue'
 import type { Page, RunRow, TrackData, Volunteer } from '../types'
 
 const route = useRoute()
-const studentId = String(route.params.id)
+const studentId = computed(() => String(route.params.id))
 const runId = ref<number | null>(route.query.run_id ? Number(route.query.run_id) : null)
 
 const track = useAsync(async () => {
@@ -16,7 +16,7 @@ const track = useAsync(async () => {
     runId.value = runs.items[0]?.run_id ?? null
   }
   if (!runId.value) throw new Error('没有可用的运行记录，请先执行投档')
-  return get<TrackData>(`/students/${studentId}/track`, { run_id: runId.value })
+  return get<TrackData>(`/students/${studentId.value}/track`, { run_id: runId.value })
 })
 
 const batches = computed(() => track.data.value?.batches.filter((b) => b.volunteers.length) ?? [])
@@ -37,6 +37,11 @@ function quotaText(v: Volunteer) {
 function openExport() {
   if (runId.value) window.open(exportUrl('students', runId.value), '_blank')
 }
+
+watch(() => [route.params.id, route.query.run_id], ([, q]) => {
+  runId.value = q ? Number(q) : null
+  void track.run()
+})
 
 onMounted(() => {
   void track.run()

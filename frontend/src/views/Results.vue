@@ -33,7 +33,7 @@ const schools = useAsync(() => get<Page<SchoolRow>>('/schools', {
   school_type: 'H', keyword: keyword.value, page: 1, size: 200
 }))
 const juniors = useAsync(() => get<Page<SchoolRow>>('/schools', {
-  school_type: 'J', keyword: keyword.value, page: 1, size: 500
+  school_type: 'J', keyword: keyword.value, page: 1, size: 200
 }))
 
 type Kind = 'none' | 'school' | 'junior' | 'plan' | 'student'
@@ -108,7 +108,7 @@ function text(v: unknown) {
 
 onMounted(async () => {
   await Promise.all([runs.run(), schools.run(), juniors.run()])
-  runId.value = (runs.data.value?.items ?? []).find((r) => r.status === 2)?.run_id ?? null
+  runId.value = (runs.data.value?.items ?? []).find((r) => r.status === 2 && r.viewable !== false)?.run_id ?? null
 })
 </script>
 
@@ -185,16 +185,15 @@ onMounted(async () => {
       <div v-if="schoolResult" class="section">
         <h3 class="section-title">高中结果与学生名单</h3>
         <p class="muted">
-          计划 {{ schoolResult.totals.plan_cnt }} ｜ 有效名额 {{ schoolResult.totals.eff_quota }} ｜
-          录取 {{ schoolResult.totals.admitted }} ｜ 实际剩余 {{ schoolResult.totals.actual_remain }}
+          计划 {{ schoolResult.totals.plan_cnt }} ｜ 净有效名额 {{ schoolResult.totals.eff_quota }} ｜
+          录取 {{ schoolResult.totals.admitted }} ｜ 净余额 {{ schoolResult.totals.remain }}
         </p>
         <el-table :data="schoolResult.summary" size="small" style="margin-bottom: 12px">
           <el-table-column prop="batch" label="批次" width="70" />
           <el-table-column prop="plan_cnt" label="计划数" width="80" />
-          <el-table-column prop="eff_quota" label="有效名额" width="90" />
+          <el-table-column prop="eff_quota" label="净有效名额" width="95" />
           <el-table-column prop="admitted" label="录取" width="70" />
-          <el-table-column prop="remain" label="账面余额" width="90" />
-          <el-table-column prop="actual_remain" label="实际余额" width="90" />
+          <el-table-column prop="remain" label="净余额" width="90" />
           <el-table-column label="最低分" width="80"><template #default="{ row }">{{ text(row.min_score) }}</template></el-table-column>
           <el-table-column label="末位考生" min-width="140">
             <template #default="{ row }">{{ text(row.last_student) }}（{{ text(row.last_student_id) }}）</template>

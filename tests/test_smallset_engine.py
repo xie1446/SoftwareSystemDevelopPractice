@@ -39,7 +39,7 @@ def test_smallset_engine(small_db):
     assert sum(t["amount"] for t in res["transfers"]) == 7, "结转名额应为 7"
 
     # 2. 名额账本
-    assert res["totals"] == dict(plans=11, init=34, tin=7, eff=41, admitted=15, remain=26), \
+    assert res["totals"] == dict(plans=11, init=34, tin=7, eff=34, admitted=15, remain=19), \
         f"总量不符：{res['totals']}"
 
 

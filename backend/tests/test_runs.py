@@ -5,7 +5,7 @@ import sqlite3
 from conftest import run_once
 from app.core.lock import run_guard
 
-BASE_TOTALS = {"plans": 11, "init": 34, "tin": 7, "eff": 41, "admitted": 15, "remain": 26}
+BASE_TOTALS = {"plans": 11, "init": 34, "tin": 7, "eff": 34, "admitted": 15, "remain": 19}
 
 
 def test_precheck_returns_12_items(client):
@@ -133,25 +133,31 @@ def test_zz_school_ctrl_line_enforced(client, db_path):
 
 
 def test_dual_quota_stats_metrics(client):
-    """名额统计同时提供账面余额（26）与扣除内部结转后的实际最终剩余名额（19）。"""
+    """名额统计使用净有效口径：eff=init+tin-tout，余额=eff-admitted，不再重复累加转入名额。"""
     rid = run_once(client, run_code="STATS-DUAL").json()["run_id"]
     ov = client.get(f"/api/stats/overview?run_id={rid}").json()
     assert ov["init_quota"] == 34
+    assert ov["transfer_in"] == 7
     assert ov["transfer_out"] == 7
-    assert ov["eff_quota"] == 41
+    assert ov["eff_quota"] == 34
     assert ov["admitted"] == 15
-    assert ov["remain"] == 26
-    assert ov["booked_remain"] == 26
+    assert ov["remain"] == 19
+    assert ov["booked_remain"] == 19
     assert ov["actual_remain"] == 19
-    assert ov["actual_rate"] == round(15 / 34, 4)
+    assert ov["rate"] == round(15 / 34, 4)
+    assert ov["actual_rate"] == ov["rate"]
+    assert ov["admit_rate"] == round(15 / 16, 4)
+    assert ov["admitted"] <= ov["eff_quota"]
 
     plans = client.get(f"/api/stats/plans?run_id={rid}").json()["items"]
     assert sum(p["transfer_out"] for p in plans) == 7
+    assert sum(p["transfer_in"] for p in plans) == 7
+    assert sum(p["eff_quota"] for p in plans) == 34
     assert sum(p["actual_remain"] for p in plans) == 19
 
     res = client.get(f"/api/runs/{rid}/result").json()
     assert res["quota_summary"]["actual_remain"] == 19
-    assert res["quota_summary"]["booked_remain"] == 26
+    assert res["quota_summary"]["booked_remain"] == 19
 
 
 def test_concurrent_run_busy(client, db_path):

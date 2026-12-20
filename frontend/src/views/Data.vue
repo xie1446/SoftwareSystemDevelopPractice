@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { del, get, post, put, upload } from '../api/http'
 import { useAsync } from '../composables/useAsync'
@@ -28,6 +28,10 @@ const schoolForm = reactive({
   total_quota: 10
 })
 
+watch(() => schoolForm.recv_batch, (batch) => {
+  if (batch === 4) schoolForm.zz_flag = 0
+})
+
 function openSchool(row?: SchoolRow) {
   schoolEditing.value = row?.school_id ?? null
   schoolForm.school_id = row?.school_id ?? ''
@@ -46,7 +50,7 @@ async function saveSchool() {
       school_name: schoolForm.school_name,
       district: schoolForm.district,
       recv_batch: schoolForm.school_type === 'H' ? schoolForm.recv_batch : null,
-      zz_flag: schoolForm.school_type === 'H' ? schoolForm.zz_flag : 0,
+      zz_flag: schoolForm.school_type === 'H' && schoolForm.recv_batch !== 4 ? schoolForm.zz_flag : 0,
       total_quota: schoolForm.school_type === 'H' ? schoolForm.total_quota : null
     }
     if (schoolEditing.value) {
@@ -89,7 +93,7 @@ const planForm = reactive({
   category: 'TK',
   junior_id: '',
   init_quota: 1,
-  ctrl_line: 500,
+  ctrl_line: meta.current?.base_l ?? 500,
   status: 1
 })
 
@@ -101,7 +105,7 @@ function openPlan(row?: PlanRow) {
   planForm.junior_id = row?.junior_id ?? ''
   planForm.init_quota = row?.init_quota ?? 1
   planForm.ctrl_line = row?.ctrl_line ?? meta.current?.base_l ?? 500
-  planForm.status = 1
+  planForm.status = row?.status ?? 1
   planDialog.value = true
 }
 
@@ -240,7 +244,7 @@ function openStudent(row?: StudentRow) {
   studentForm.junior_id = row?.junior_id ?? ''
   studentForm.total_score = row?.total_score ?? 600
   studentForm.tie_no = row?.tie_no ?? 1
-  studentForm.status = 1
+  studentForm.status = row?.status ?? 1
   studentDialog.value = true
 }
 

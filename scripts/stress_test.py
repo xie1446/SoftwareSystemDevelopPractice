@@ -81,10 +81,17 @@ def main(argv=None) -> int:
     clear(con)
     t0 = time.perf_counter()
     items = precheck.run(con, year=2027, ver=1, run_id=-1)
+    blocking = sum(1 for i in items if i.level == "阻塞" and not i.ok)
     rows.append({"phase": "预检（12 项）", "scope": "-",
                  "seconds": round(time.perf_counter() - t0, 1),
-                 "ok": not precheck.blocking(items), "rounds": "-", "admitted": "-",
-                 "status": "PASS" if not precheck.blocking(items) else "BLOCK"})
+                 "ok": blocking == 0, "rounds": "-", "admitted": "-",
+                 "status": "PASS" if blocking == 0 else "BLOCK"})
+    t0 = time.perf_counter()
+    hash_value = precheck.data_hash(con, year=2027, ver=1)
+    hash_seconds = time.perf_counter() - t0
+    rows.append({"phase": "data_hash（SHA-256）", "scope": "-",
+                 "seconds": round(hash_seconds, 2), "ok": True, "rounds": "-",
+                 "admitted": "-", "status": "PASS"})
 
     if not a.skip_phases:
         rows.append(phase(con, "单批（一批）", 1, "2027-V1-BIG-S1"))
@@ -119,13 +126,18 @@ def main(argv=None) -> int:
                  "seconds": round(export_seconds, 1), "ok": True, "rounds": "-",
                  "admitted": "-", "status": "PASS"})
 
+    # 压测产物清理：仅保留测量结果，不在压测主库遗留运行明细，保证随后 P-01—P-12 预检阻塞 0
+    clear(con)
+
     verdict = ("PASS" if res["ok"] and full <= BUDGET else "OVER BUDGET")
     lines = ["# 大数据压测报告", "",
              f"- 数据集：`{db.name}`，高中 {counts['highs']} 所、初中 {counts['juniors']} 所、"
              f"考生 {counts['student']} 人、计划 {counts['plan']} 条、志愿 {counts['volunteer']} 条、"
              f"自招资格 {counts['zz_qualification']} 条",
+             f"- 数据哈希（`data_hash`）：`{hash_value}`",
              f"- 预算：完整投档 ≤ {BUDGET} s（目标 {TARGET} s）；实测 **{full:.1f} s** → **{verdict}**",
-             f"- 环境：Windows 本地，Python 3.12，SQLite {sqlite3.sqlite_version}，单进程单连接", "",
+             f"- 环境：Windows 本地，Python {sys.version_info.major}.{sys.version_info.minor}，"
+             f"SQLite {sqlite3.sqlite_version}，单进程单连接", "",
              "| 阶段 | scope | 耗时(s) | 结果 | 轮次 | 录取 | 判定 |",
              "| :-- | --: | --: | :-- | --: | --: | :-- |"]
     for r in rows:
@@ -135,6 +147,7 @@ def main(argv=None) -> int:
               f"- 完整投档 {full:.1f} s，录取 {res['admitted']} 人、轮次 {res['rounds']}，"
               f"C1—C5 {sum(1 for c in checks if c.ok)}/{len(checks)} PASS。",
               "- 单批阶段使用独立 scope 运行，只用于拆分耗时；其部分运行断言不成立，不纳入验收。",
+              "- 压测结束清理主库临时运行明细（sim_run/admission/bid_log/transfer_log），保证压测主库随后 P-01—P-12 预检阻塞 0。",
               "- 超 10 分钟时只输出 PostgreSQL 迁移评估，不改库、不换栈；本次未触发。", ""]
     pathlib.Path(a.out).write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))

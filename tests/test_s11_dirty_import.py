@@ -15,8 +15,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 for p in (str(ROOT / "backend"), str(ROOT)):
     if p not in sys.path:

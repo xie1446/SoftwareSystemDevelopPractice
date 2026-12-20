@@ -25,11 +25,33 @@ SELECT s.student_id, s.total_score, s.tie_no
    AND v.vol_no = :vol_no
    AND v.valid_flag = 1
    AND v.school_id = :school_id
+   AND s.status = 1
+   AND (:year IS NULL OR (s.year = :year AND s.ver = :ver))
    AND s.total_score >= :lo
    AND (:hi IS NULL OR s.total_score <= :hi)
    AND s.total_score >= :ctrl_line
    AND s.total_score >= :base_l
    AND (:junior_id IS NULL OR s.junior_id = :junior_id)
+   AND NOT EXISTS (SELECT 1 FROM admission a
+                    WHERE a.run_id = :run_id AND a.student_id = s.student_id)
+ ORDER BY s.total_score DESC, s.tie_no ASC, s.student_id ASC
+"""
+
+
+SQL_SCHOOL_CANDIDATES = """
+SELECT s.student_id, s.total_score, s.tie_no, s.junior_id
+  FROM volunteer v
+  CROSS JOIN student s ON s.student_id = v.student_id
+ WHERE v.batch = :batch
+   AND v.vol_no = :vol_no
+   AND v.valid_flag = 1
+   AND v.school_id = :school_id
+   AND s.year = :year
+   AND s.ver = :ver
+   AND s.status = 1
+   AND s.total_score >= :lo
+   AND (:hi IS NULL OR s.total_score <= :hi)
+   AND s.total_score >= :base_l
    AND NOT EXISTS (SELECT 1 FROM admission a
                     WHERE a.run_id = :run_id AND a.student_id = s.student_id)
  ORDER BY s.total_score DESC, s.tie_no ASC, s.student_id ASC
@@ -95,15 +117,47 @@ def fetch_candidates(
     base_g1: int,
     step: int,
     junior_id: str | None = None,
+    year: int | None = None,
+    ver: int | None = None,
 ) -> list[dict]:
     """取某一轮的全部候选人，已按排序键排好序。"""
     lo, hi = grad_bounds(grad_no, base_l, base_g1, step)
     rows = con.execute(
         SQL_CANDIDATE,
         dict(run_id=run_id, batch=batch, vol_no=vol_no, school_id=school_id,
-             lo=lo, hi=hi, ctrl_line=ctrl_line, base_l=base_l, junior_id=junior_id),
+             lo=lo, hi=hi, ctrl_line=ctrl_line, base_l=base_l, junior_id=junior_id,
+             year=year, ver=ver),
     ).fetchall()
     return [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
+
+
+def fetch_school_candidates(
+    con: sqlite3.Connection,
+    *,
+    run_id: int,
+    year: int,
+    ver: int,
+    batch: int,
+    grad_no: int,
+    vol_no: int,
+    school_id: str,
+    base_l: int,
+    base_g1: int,
+    step: int,
+) -> list[dict]:
+    """一次取出某高中在某 (批次, 梯度, 志愿) 的全部候选人。
+
+    同一高中的二批子计划共享一份志愿列表，按校查询后用 junior_id 分发到对应
+    子计划，可把二批的候选查询次数从“子计划数”降到“高中数”，结果与逐计划查询一致。
+    """
+    lo, hi = grad_bounds(grad_no, base_l, base_g1, step)
+    rows = con.execute(
+        SQL_SCHOOL_CANDIDATES,
+        dict(run_id=run_id, year=year, ver=ver, batch=batch, vol_no=vol_no,
+             school_id=school_id, lo=lo, hi=hi, base_l=base_l),
+    ).fetchall()
+    return [dict(student_id=r[0], total_score=r[1], tie_no=r[2], junior_id=r[3])
+            for r in rows]
 
 
 def main() -> int:

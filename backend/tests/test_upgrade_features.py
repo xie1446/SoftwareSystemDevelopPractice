@@ -66,18 +66,29 @@ def test_school_crud_plan_consistency_and_freeze(client):
     assert r.status_code == 201, r.text
     r = client.delete("/api/schools/J98")
     assert r.status_code == 200, r.text
-    # 完成运行后输入冻结：修改学校/计划被拒绝
+    # 完成运行后：基础数据已冻结，学校显示名也不得再静默修改（R-YX-04）；旧快照保持可回看
     body = _run(client)
-    r = client.put("/api/schools/H1", json={"school_name": "不应修改"})
+    frozen_eff = body["totals"]["eff"]
+    r = client.put("/api/schools/H1", json={"school_name": "H1 显示名修改"})
     assert r.status_code == 409 and r.json()["code"] == "E-CONFLICT"
+    # 影响计划一致性的字段修改同样被拒绝；旧运行快照保持冻结可回看
+    r = client.put("/api/schools/H1", json={"total_quota": 999})
+    assert r.status_code == 409 and r.json()["code"] == "E-CONFLICT"
+    old = client.get(f"/api/runs/{body['run_id']}/result")
+    assert old.status_code == 200 and old.json()["totals"]["eff"] == frozen_eff
     plan_id = client.get("/api/plans", params={"year": 2027, "ver": 1}).json()["items"][0]["plan_id"]
     r = client.put(f"/api/plans/{plan_id}", json={"init_quota": 99})
     assert r.status_code == 409 and r.json()["code"] == "E-CONFLICT"
+    # 已被历史运行引用的计划不能物理删除，只允许停用
     r = client.delete(f"/api/plans/{plan_id}")
+    assert r.status_code == 200 and r.json()["deleted"] is False \
+        and r.json()["action"] == "disabled"
+    rows = client.get("/api/plans", params={"year": 2027, "ver": 1}).json()["items"]
+    row = next(p for p in rows if p["plan_id"] == plan_id)
+    assert row["status"] == 0
+    r = client.put(f"/api/plans/{plan_id}", json={"status": 1})
     assert r.status_code == 409 and r.json()["code"] == "E-CONFLICT"
-    r = client.put(f"/api/plans/{plan_id}", json={"status": 0})
-    assert r.status_code == 409 and r.json()["code"] == "E-CONFLICT"
-    # 运行完成后学校同样纳入输入冻结
+    # 存在启用计划/有效引用的学校仍禁止删除
     r = client.delete("/api/schools/H99")
     assert r.status_code == 409 and r.json()["code"] == "E-CONFLICT"
 

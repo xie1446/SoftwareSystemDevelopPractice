@@ -15,10 +15,17 @@ SCHOOL_COLS = ("school_id, school_name, school_type, district, recv_batch,"
 
 
 def list_schools(con: sqlite3.Connection, *, school_type=None, keyword=None,
-                 page=None, size=None) -> dict:
+                 page=None, size=None, status=1, include_disabled: bool = False) -> dict:
     p, s = page_args(page, size)
     where = "WHERE (? = '' OR school_type = ?) AND (school_name LIKE ? ESCAPE '\\' OR school_id LIKE ? ESCAPE '\\')"
-    args = (school_type or "", school_type or "", like(keyword), like(keyword))
+    args: list = [school_type or "", school_type or "", like(keyword), like(keyword)]
+    if not include_disabled and str(status).lower() not in ("all", "any", "*"):
+        raw = str(status).strip().lower()
+        mapping = {"1": 1, "enabled": 1, "active": 1, "0": 0, "disabled": 0, "inactive": 0}
+        if raw not in mapping:
+            raise AppError("E-VAL-001", f"学校状态筛选值非法：{status}", 400)
+        where += " AND status=?"
+        args.append(mapping[raw])
     total = con.execute(f"SELECT COUNT(*) FROM school {where}", args).fetchone()[0]
     items = dicts(con.execute(
         f"SELECT {SCHOOL_COLS},"
@@ -41,8 +48,9 @@ def create_school(con, data: dict) -> dict:
             f"INSERT INTO school ({SCHOOL_COLS}) VALUES (?,?,?,?,?,?,?,?)",
             (data["school_id"], data["school_name"], data["school_type"], data.get("district"),
              data.get("recv_batch"), data.get("zz_flag", 0), data.get("total_quota"), 1))
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"学校写入冲突：{e}", 409, {"school_id": data["school_id"]})
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "学校编号已存在或数据不满足约束", 409,
+                       {"school_id": data["school_id"]})
     return get_school(con, data["school_id"])
 
 
@@ -59,8 +67,8 @@ def update_school(con, school_id: str, data: dict) -> dict:
     args.append(school_id)
     try:
         con.execute(f"UPDATE school SET {', '.join(sets)} WHERE school_id=?", args)
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"学校更新违反约束：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "学校更新不满足数据约束", 409)
     return get_school(con, school_id)
 
 
@@ -82,15 +90,13 @@ def list_plans(con, *, year: int, ver: int, school_id=None, batch=None) -> list[
     sql = f"""
         SELECT q.plan_id, q.year, q.ver, q.school_id, s.school_name, q.batch, q.category,
                q.junior_id, j.school_name AS junior_name, p.parent_id, p.init_quota,
-               p.ctrl_line, p.status, q.transfer_in, IFNULL(tout.amt, 0) AS transfer_out,
+               p.ctrl_line, p.status, q.transfer_in, q.transfer_out,
                q.eff_quota, q.admitted, q.remain,
-               q.remain - IFNULL(tout.amt, 0) AS actual_remain, q.rate
+               q.remain AS actual_remain, q.rate
           FROM v_plan_quota q
           JOIN plan p ON p.plan_id = q.plan_id
           JOIN school s ON s.school_id = q.school_id
           LEFT JOIN school j ON j.school_id = q.junior_id
-          LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout
-                 ON tout.from_plan_id = q.plan_id
          WHERE {' AND '.join(where)}
          ORDER BY q.batch, q.school_id, q.plan_id
     """
@@ -99,13 +105,12 @@ def list_plans(con, *, year: int, ver: int, school_id=None, batch=None) -> list[
 
 def get_plan(con, plan_id: int) -> dict:
     row = first(con.execute(
-        "SELECT q.*, s.school_name, j.school_name AS junior_name, p.ctrl_line, p.init_quota,"
-        " p.parent_id, p.status, IFNULL(tout.amt, 0) AS transfer_out,"
-        " q.remain - IFNULL(tout.amt, 0) AS actual_remain"
+        "SELECT q.plan_id, q.year, q.ver, q.school_id, s.school_name, q.batch, q.category,"
+        " q.junior_id, j.school_name AS junior_name, p.ctrl_line, p.init_quota,"
+        " p.parent_id, p.status, q.transfer_in, q.transfer_out, q.eff_quota, q.admitted,"
+        " q.remain, q.remain AS actual_remain, q.rate"
         " FROM v_plan_quota q JOIN plan p ON p.plan_id=q.plan_id"
         " JOIN school s ON s.school_id=q.school_id LEFT JOIN school j ON j.school_id=q.junior_id"
-        " LEFT JOIN (SELECT from_plan_id, SUM(amount) AS amt FROM transfer_log GROUP BY from_plan_id) tout"
-        "   ON tout.from_plan_id=q.plan_id"
         " WHERE q.plan_id=?", (plan_id,)))
     if row is None:
         raise AppError("E-NOT-FOUND", f"计划 {plan_id} 不存在", 404)
@@ -166,7 +171,8 @@ def list_volunteers(con, student_id: str) -> list[dict]:
 def list_versions(con) -> list[dict]:
     return dicts(con.execute(
         "SELECT year, ver, base_l, base_g1, grad_step, grad_cnt, ctrl_b1, ctrl_b2,"
-        " ctrl_b3, ctrl_b4, zz_rate, p2_rate, seed, status, remark, created_at, published_at"
+        " ctrl_b3, ctrl_b4, zz_rate, p2_rate, seed, scale_cfg, data_hash,"
+        " status, remark, created_at, published_at"
         " FROM sys_version ORDER BY year DESC, ver DESC"))
 
 
@@ -195,8 +201,8 @@ def create_plan(con, data: dict) -> dict:
             (data["year"], data["ver"], data["school_id"], data["batch"], data["category"],
              data.get("junior_id"), data["init_quota"], data["ctrl_line"],
              data.get("parent_id"), data.get("status", 1)))
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"计划写入冲突：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "计划数据冲突或重复", 409)
     return get_plan_raw(con, cur.lastrowid)
 
 
@@ -213,8 +219,8 @@ def update_plan(con, plan_id: int, data: dict) -> dict:
     args.append(plan_id)
     try:
         con.execute(f"UPDATE plan SET {', '.join(sets)} WHERE plan_id=?", args)
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"计划更新违反约束：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "计划更新不满足数据约束", 409)
     return get_plan_raw(con, plan_id)
 
 
@@ -240,8 +246,8 @@ def create_student(con, data: dict) -> dict:
             " year, ver, status) VALUES (?,?,?,?,?,?,?,?)",
             (data["student_id"], data["name"], data["junior_id"], data["total_score"],
              data["tie_no"], data["year"], data["ver"], data.get("status", 1)))
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"考生写入冲突：{e}", 409,
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "考生编号已存在或数据不满足约束", 409,
                        {"student_id": data.get("student_id")})
     return get_student(con, data["student_id"])
 
@@ -259,8 +265,8 @@ def update_student(con, student_id: str, data: dict) -> dict:
     args.append(student_id)
     try:
         con.execute(f"UPDATE student SET {', '.join(sets)} WHERE student_id=?", args)
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"考生更新违反约束：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "考生更新不满足数据约束", 409)
     return get_student(con, student_id)
 
 
@@ -274,8 +280,8 @@ def delete_student(con, student_id: str) -> dict:
         con.execute("DELETE FROM volunteer WHERE student_id=?", (student_id,))
         con.execute("DELETE FROM zz_qualification WHERE student_id=?", (student_id,))
         con.execute("DELETE FROM student WHERE student_id=?", (student_id,))
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"考生删除违反约束：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "考生存在关联数据，无法删除", 409)
     return {"student_id": student_id, "deleted": True}
 
 
@@ -296,8 +302,8 @@ def create_qualification(con, data: dict) -> dict:
             " VALUES (?,?,?,?,?)",
             (data["student_id"], data["school_id"], data.get("qual_status", 1),
              data["rank_no"], data.get("score_snapshot")))
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"自招资格写入冲突：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "自招资格已存在或数据不满足约束", 409)
     return get_qualification(con, data["student_id"], data["school_id"])
 
 
@@ -315,8 +321,8 @@ def update_qualification(con, student_id: str, school_id: str, data: dict) -> di
     try:
         con.execute(f"UPDATE zz_qualification SET {', '.join(sets)}"
                     " WHERE student_id=? AND school_id=?", args)
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"自招资格更新违反约束：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "自招资格更新不满足数据约束", 409)
     return get_qualification(con, student_id, school_id)
 
 
@@ -345,8 +351,8 @@ def create_volunteer(con, data: dict) -> dict:
             " VALUES (?,?,?,?,?,?)",
             (data["student_id"], data["batch"], data["vol_no"], data["school_id"],
              data.get("valid_flag", 1), data.get("invalid_reason")))
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"志愿写入冲突：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "志愿数据冲突或重复", 409)
     return get_volunteer(con, data["student_id"], data["batch"], data["vol_no"])
 
 
@@ -355,7 +361,8 @@ def update_volunteer(con, student_id: str, batch: int, vol_no: int, data: dict) 
     fields = ["school_id", "valid_flag", "invalid_reason"]
     sets, args = [], []
     for f in fields:
-        if f in data and data[f] is not None:
+        # invalid_reason 允许显式写回 NULL（例如由无子计划的 N-05 改为有子计划的有效志愿）
+        if f in data and (data[f] is not None or f == "invalid_reason"):
             sets.append(f"{f}=?")
             args.append(data[f])
     if not sets:
@@ -364,8 +371,8 @@ def update_volunteer(con, student_id: str, batch: int, vol_no: int, data: dict) 
     try:
         con.execute(f"UPDATE volunteer SET {', '.join(sets)}"
                     " WHERE student_id=? AND batch=? AND vol_no=?", args)
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"志愿更新违反约束：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "志愿更新不满足数据约束", 409)
     return get_volunteer(con, student_id, batch, vol_no)
 
 
@@ -396,8 +403,8 @@ def update_version(con, year: int, ver: int, data: dict) -> dict:
     args.extend([year, ver])
     try:
         con.execute(f"UPDATE sys_version SET {', '.join(sets)} WHERE year=? AND ver=?", args)
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"版本参数更新违反约束：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "版本参数更新不满足数据约束", 409)
     return get_version(con, year, ver)
 
 
@@ -411,6 +418,6 @@ def create_version(con, data: dict) -> dict:
              data["grad_cnt"], data["ctrl_b1"], data["ctrl_b2"], data["ctrl_b3"], data["ctrl_b4"],
              data.get("zz_rate", 10), data.get("p2_rate", 50), data.get("seed"),
              data.get("scale_cfg"), data.get("status", 1), data.get("remark")))
-    except sqlite3.IntegrityError as e:
-        raise AppError("E-CONFLICT", f"版本写入冲突：{e}", 409)
+    except sqlite3.IntegrityError:
+        raise AppError("E-CONFLICT", "版本数据冲突或重复", 409)
     return get_version(con, data["year"], data["ver"])

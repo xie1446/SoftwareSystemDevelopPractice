@@ -180,5 +180,5 @@ def test_continue_run_four_steps_equals_full_run(small_db):
     assert r1["ok"] and r1["admitted"] == 1
     assert r2["ok"] and r2["admitted"] == 8 and r2["totals"]["tin"] == 7
     assert r3["ok"] and r3["admitted"] == 14 and r3["totals"]["tin"] == 7
-    assert r4["ok"] and r4["admitted"] == 15 and r4["totals"]["remain"] == 26
+    assert r4["ok"] and r4["admitted"] == 15 and r4["totals"]["remain"] == 19
     assert all(c["ok"] for c in r4["checks"])

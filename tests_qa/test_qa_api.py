@@ -1,21 +1,19 @@
 # -*- coding: utf-8 -*-
-"""tests_qa/ 接口层 QA 回归测试（独立 QA 测试沉淀，2026-12-19）。
+"""tests_qa/ 接口层回归测试（独立 QA 测试沉淀，2026-12-19；2026-12-20 复测修复转正）。
 
-本文件来自一次独立 QA 测试（Docker Compose 部署 + 黑盒接口探测）：
-
-1. 标记 ``xfail(strict=False)`` 的用例对应「当前实现与预期不符、待修复」的问题
-   （BUG-QA-01 — BUG-QA-07），保留预期断言；修复后会转为 XPASS，不阻塞回归。
-2. 不带标记的用例为通过用例，补齐现有后端测试未覆盖的边界：
-   导出全量校验、重复 run_code 归档、reset 备份与清理、未知版本预检。
-3. 夹具（``client`` / ``db_path``）见同目录 ``conftest.py``，自建临时样例库，互不污染。
+覆盖复测报告 S1—S11 的接口级回归，以及导出全量校验、重复 run_code 归档、
+reset 备份与清理、未知版本预检等边界。夹具见同目录 conftest.py，自建临时
+样例库，互不污染。
 """
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
+from app.api.routers import data as data_router
 from app.main import app
 
 
@@ -24,45 +22,77 @@ def run_once(client, run_code="2027-V1-R01", year=2027, ver=1, scope=0):
                        json={"year": year, "ver": ver, "run_code": run_code, "scope": scope})
 
 
-# ------------------------------------------------------------------ 待修复问题（xfail）
-@pytest.mark.xfail(strict=False, reason=(
-    "BUG-QA-01: POST /api/runs 对不存在的数据版本返回 500 E-INTERNAL（应为 4xx；"
-    "run_service.start 非续跑分支未捕获 load_params 抛出的 LookupError）"))
-def test_run_unknown_version_should_be_client_error(client):
+# ------------------------------------------------------------------ S1—S11 回归
+def test_run_unknown_version_returns_404_without_snapshot(client, db_path):
+    """S2：不存在的数据版本返回 404 业务错误，不产生 500 与输入快照残留。"""
+    snap_dir = db_path.parent / "run_snapshots"
+    before = set(snap_dir.iterdir()) if snap_dir.exists() else set()
     with TestClient(app, raise_server_exceptions=False) as c:
         r = c.post("/api/runs", json={"year": 2027, "ver": 99, "run_code": "QA-BAD-VER"})
-    assert r.status_code in (400, 404, 409, 422), r.text
-    assert r.json()["code"] != "E-INTERNAL"
+    assert r.status_code == 404, r.text
+    body = r.json()
+    assert body["code"] == "E-NOT-FOUND", body
+    assert "2027-V99" in body["message"]
+    after = set(snap_dir.iterdir()) if snap_dir.exists() else set()
+    assert after == before, "不存在版本不应留下输入快照"
+    assert client.get("/api/runs").json()["total"] == 0
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "BUG-QA-02: DELETE /api/schools 仅置 status=0：学校仍出现在列表，仍被引擎/预检/投档采用"))
-def test_soft_deleted_school_hidden_and_excluded_from_admission(client):
-    assert client.delete("/api/schools/H4").status_code == 200
+def test_referenced_school_delete_rejected_and_unused_school_soft_deleted(client):
+    """S3：有引用的学校删除返回 409，不得静默软删；无引用学校软删后列表默认隐藏。"""
+    r = client.delete("/api/schools/H4")
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["code"] == "E-CONFLICT"
+    assert "H4" in body["message"] and "引用" in body["message"]
     listed = client.get("/api/schools", params={"keyword": "H4"}).json()
-    run = run_once(client, run_code="QA-DEL-SCHOOL")
-    admitted_h4 = []
-    if run.status_code == 201:
-        res = client.get(f"/api/runs/{run.json()['run_id']}/result").json()
-        admitted_h4 = [d for d in res["details"] if d["school_id"] == "H4"]
-    assert listed["total"] == 0, "软删除后的学校仍出现在 GET /api/schools"
-    assert admitted_h4 == [], "软删除后的学校仍被投档录取"
+    assert listed["total"] == 1 and listed["items"][0]["status"] == 1
+
+    created = client.post("/api/schools", json={
+        "school_id": "H9", "school_name": "未引用高中", "school_type": "H",
+        "recv_batch": 3, "zz_flag": 0, "total_quota": 0})
+    assert created.status_code == 201, created.text
+    assert client.delete("/api/schools/H9").status_code == 200
+    assert client.get("/api/schools", params={"keyword": "H9"}).json()["total"] == 0
+    hidden = client.get("/api/schools", params={"keyword": "H9", "include_disabled": True}).json()
+    assert hidden["total"] == 1 and hidden["items"][0]["status"] == 0
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "BUG-QA-03: /stats/score-distribution 对非法 bucket（如 7）内部改按 10 分桶，"
-    "响应却回显请求值 7，与 items 实际桶宽不一致"))
-def test_score_distribution_bucket_echo_matches_actual_buckets(client):
+def test_generate_rejects_invalid_seed_year_ver(client):
+    """S4/S5：seed 负数、year/ver 非 2027-V1 均 422，且不产生任何生成库文件。"""
+    data_dir = Path(__file__).resolve().parents[1] / "data"
+    before = {p.name for p in data_dir.glob("zk_gen_*.db")}
+
+    r = client.post("/api/data/generate", json={"seed": -7, "students": 50})
+    assert r.status_code == 422 and r.json()["code"] == "E-VAL-001", r.text
+
+    r = client.post("/api/data/generate", json={
+        "seed": 8301, "students": 50, "year": 2031, "ver": 2})
+    assert r.status_code == 422 and r.json()["code"] == "E-VAL-001", r.text
+    assert "2027-V1" in r.json()["message"]
+
+    after = {p.name for p in data_dir.glob("zk_gen_*.db")}
+    assert after == before, "非法生成请求不应落盘生成库文件"
+
+
+def test_score_distribution_bucket_validation_and_consistency(client):
+    """S6：非法 bucket 返回 400 E-VAL-001；合法桶宽回显与实际分桶一致。"""
     rid = run_once(client, run_code="QA-BUCKET").json()["run_id"]
-    d = client.get(f"/api/stats/score-distribution?run_id={rid}&bucket=7").json()
-    assert d["items"], "应有分数分布数据"
-    assert all(i["bucket"] % d["bucket"] == 0 for i in d["items"]), (d["bucket"], d["items"])
+    bad = client.get(f"/api/stats/score-distribution?run_id={rid}&bucket=7")
+    assert bad.status_code == 400, bad.text
+    assert bad.json()["code"] == "E-VAL-001"
+    for bucket in (5, 10, 20):
+        resp = client.get(f"/api/stats/score-distribution?run_id={rid}&bucket={bucket}")
+        assert resp.status_code == 200, resp.text
+        d = resp.json()
+        assert d["bucket"] == bucket
+        assert d["items"], "应有分数分布数据"
+        assert all(i["bucket"] % bucket == 0 for i in d["items"]), (bucket, d["items"])
+        assert d["gradient"] == d["gradient_items"]
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "BUG-QA-04: 导出 Content-Disposition filename* 未对 '/' 做百分号编码（quote 默认 safe='/'），"
-    "run_code 含路径分隔符时文件名带目录穿越形态"))
 def test_export_filename_encodes_slash(client):
+    """S7：导出 Content-Disposition filename* 不含路径分隔符。"""
     r = run_once(client, run_code="qa/../../evil")
     assert r.status_code == 201, r.text
     rid = r.json()["run_id"]
@@ -70,32 +100,63 @@ def test_export_filename_encodes_slash(client):
     assert resp.status_code == 200
     cd = resp.headers["content-disposition"]
     encoded = cd.split("filename*=UTF-8''", 1)[1]
-    assert "/" not in encoded, cd
+    assert "/" not in encoded and "%2F" not in encoded, cd
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "BUG-QA-05: 未匹配的 /api 路由返回框架默认 {'detail': 'Not Found'}，缺少统一错误体 code/message"))
-def test_unknown_api_route_unified_error_body(client):
-    r = client.get("/api/qa-no-such-endpoint")
-    assert r.status_code == 404
+def test_unknown_api_routes_unified_error_body(client):
+    """S8：未匹配的 /api 路由（GET/POST 等）统一返回 code/message/detail 错误体。"""
+    for method in ("get", "post"):
+        for path in ("/api/qa-no-such-endpoint", "/api/"):
+            r = getattr(client, method)(path)
+            assert r.status_code == 404, (path, r.text)
+            body = r.json()
+            assert set(body) == {"code", "message", "detail"}
+            assert body["code"] == "E-NOT-FOUND"
+        r = getattr(client, method)("/api", follow_redirects=False)
+        assert r.status_code == 404, (method, r.text)
+        assert r.json() == {"code": "E-NOT-FOUND", "message": "接口不存在", "detail": None}
+
+
+def test_generate_api_exposes_logical_db_filename_only(client, monkeypatch):
+    """S10 同类信息暴露：生成接口只返回逻辑文件名，不回传服务器绝对路径。"""
+    abs_path = "/app/data/zk_gen_321_50.db"
+    fake = type("P", (), {
+        "returncode": 0,
+        "stdout": json.dumps({"ok": True, "students": 50, "db": abs_path}) + "\n",
+        "stderr": "",
+    })()
+    monkeypatch.setattr(data_router.subprocess, "run", lambda *a, **k: fake)
+    r = client.post("/api/data/generate", json={
+        "seed": 321, "students": 50, "high_schools": 3, "juniors": 3})
+    assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"code", "message", "detail"}
-    assert body["code"] == "E-NOT-FOUND"
+    assert body["ok"] is True
+    assert body["db"] == "zk_gen_321_50.db"
+    assert not os.path.isabs(body["db"])
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "BUG-QA-06: POST /api/schools 入参不满足业务约束时返回 409 E-CONFLICT，并在 message 中"
-    "原样暴露 SQLite 约束名（应 422 E-VAL-001 且不泄漏内部错误文本）"))
-def test_create_school_invalid_payload_is_422_without_sqlite_leak(client):
+def test_create_school_validation_and_duplicate_do_not_leak_sqlite(client):
+    """S9：非法入参 400/422 E-VAL-001；编号冲突 409 可读文案，均不泄漏 SQLite 细节。"""
     r = client.post("/api/schools", json={
         "school_id": "HX", "school_name": "缺批次高中", "school_type": "H"})
-    assert r.status_code == 422, r.text
-    assert "CHECK constraint" not in r.json()["message"]
+    assert r.status_code in (400, 422), r.text
+    assert r.json()["code"] == "E-VAL-001"
+    text = r.text.lower()
+    assert "check constraint" not in text and "sqlite" not in text
+
+    dup = client.post("/api/schools", json={
+        "school_id": "H1", "school_name": "重复编号高中", "school_type": "H",
+        "recv_batch": 3, "zz_flag": 0, "total_quota": 0})
+    assert dup.status_code == 409, dup.text
+    body = dup.json()
+    assert body["code"] == "E-CONFLICT"
+    assert body["message"] == "学校编号 H1 已存在"
+    low = dup.text.lower()
+    assert "unique constraint" not in low and "constraint failed" not in low
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "BUG-QA-07: 对照实验报告 db 字段返回服务器绝对路径（信息泄漏，前端也无法使用）"))
 def test_experiment_report_hides_server_absolute_path(client):
+    """S10：对照实验报告只返回逻辑文件名，不暴露绝对路径。"""
     rid = run_once(client, run_code="QA-EXP-BASE").json()["run_id"]
     r = client.post("/api/experiments", json={
         "base_run_id": rid, "student_id": "K16",
@@ -106,7 +167,37 @@ def test_experiment_report_hides_server_absolute_path(client):
             {"batch": 4, "vol_no": 1, "school_id": "H4"},
         ]})
     assert r.status_code == 201, r.text
-    assert not os.path.isabs(r.json()["db"]), r.json()["db"]
+    d = r.json()
+    assert not os.path.isabs(d["db"]), d["db"]
+    assert d["db"] == f"exp_{d['experiment_id']}.db"
+
+
+def test_resource_consistency_for_cross_type_unknown_student_and_pagination(client):
+    """S11：跨类型结果 404、未知考生志愿 404、非法分页 422。"""
+    rid = run_once(client, run_code="QA-CONSIST").json()["run_id"]
+
+    r = client.get("/api/schools/C1/result?run_id=" + str(rid))
+    assert r.status_code == 404 and r.json()["code"] == "E-NOT-FOUND", r.text
+    r = client.get("/api/juniors/H1/result?run_id=" + str(rid))
+    assert r.status_code == 404 and r.json()["code"] == "E-NOT-FOUND", r.text
+
+    r = client.get("/api/volunteers", params={"student_id": "NOPE"})
+    assert r.status_code == 404 and r.json()["code"] == "E-NOT-FOUND", r.text
+    assert client.get("/api/volunteers", params={"student_id": "K01"}).status_code == 200
+
+    for url, params in (
+        ("/api/schools", {"page": 0, "size": 20}),
+        ("/api/schools", {"page": 1, "size": 0}),
+        ("/api/students", {"year": 2027, "ver": 1, "page": 0}),
+        ("/api/students", {"year": 2027, "ver": 1, "size": 0}),
+        ("/api/runs", {"page": 0}),
+        ("/api/runs", {"size": 0}),
+        ("/api/stats/reasons/N-08/students", {"run_id": rid, "page": 0}),
+        ("/api/stats/reasons/N-08/students", {"run_id": rid, "size": 0}),
+    ):
+        resp = client.get(url, params=params)
+        assert resp.status_code == 422, (url, params, resp.text)
+        assert resp.json()["code"] == "E-VAL-001"
 
 
 # ------------------------------------------------------------------ 通过用例（补齐覆盖）

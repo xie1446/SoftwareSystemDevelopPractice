@@ -243,18 +243,28 @@ CREATE INDEX idx_tr_target ON transfer_log (run_id, to_plan_id);
 
 DROP VIEW IF EXISTS v_plan_quota;
 CREATE VIEW v_plan_quota AS
-SELECT p.plan_id, p.year, p.ver, p.school_id, p.batch, p.category, p.junior_id,
-       p.init_quota,
-       IFNULL(t.tin, 0)                                    AS transfer_in,
-       p.init_quota + IFNULL(t.tin, 0)                     AS eff_quota,
-       IFNULL(a.cnt, 0)                                    AS admitted,
-       p.init_quota + IFNULL(t.tin, 0) - IFNULL(a.cnt, 0)  AS remain,
-       ROUND(IFNULL(a.cnt,0) * 1.0 / NULLIF(p.init_quota + IFNULL(t.tin,0), 0), 4) AS rate
-FROM plan p
-LEFT JOIN (SELECT to_plan_id, SUM(amount) AS tin FROM transfer_log GROUP BY to_plan_id) t
-       ON t.to_plan_id = p.plan_id
-LEFT JOIN (SELECT plan_id, COUNT(*) AS cnt FROM admission GROUP BY plan_id) a
-       ON a.plan_id = p.plan_id;
+WITH net AS (
+  SELECT p.plan_id, p.year, p.ver, p.school_id, p.batch, p.category, p.junior_id,
+         p.init_quota,
+         IFNULL(t.tin, 0) AS transfer_in,
+         IFNULL(o.tout, 0) AS transfer_out,
+         IFNULL(a.cnt, 0) AS admitted
+  FROM plan p
+  LEFT JOIN (SELECT to_plan_id, SUM(amount) AS tin FROM transfer_log GROUP BY to_plan_id) t
+         ON t.to_plan_id = p.plan_id
+  LEFT JOIN (SELECT from_plan_id, SUM(amount) AS tout FROM transfer_log GROUP BY from_plan_id) o
+         ON o.from_plan_id = p.plan_id
+  LEFT JOIN (SELECT plan_id, COUNT(*) AS cnt FROM admission GROUP BY plan_id) a
+         ON a.plan_id = p.plan_id
+)
+SELECT plan_id, year, ver, school_id, batch, category, junior_id,
+       init_quota, transfer_in, transfer_out,
+       init_quota + transfer_in - transfer_out AS eff_quota,
+       admitted,
+       init_quota + transfer_in - transfer_out - admitted AS remain,
+       ROUND(admitted * 1.0 / NULLIF(init_quota + transfer_in - transfer_out, 0), 4) AS rate,
+       init_quota + transfer_in - transfer_out - admitted AS booked_remain
+FROM net;
 
 DROP VIEW IF EXISTS v_bid_detail;
 CREATE VIEW v_bid_detail AS
@@ -271,43 +281,65 @@ DROP VIEW IF EXISTS v_result_summary;
 CREATE VIEW v_result_summary AS
 WITH q AS (
   SELECT p.plan_id, p.year, p.ver, p.school_id, p.batch,
-         p.init_quota + IFNULL(t.tin,0) AS eff_quota,
+         p.init_quota + IFNULL(t.tin,0) - IFNULL(o.tout,0) AS eff_quota,
          IFNULL(a.cnt,0)               AS admitted,
-         p.init_quota + IFNULL(t.tin,0) - IFNULL(a.cnt,0) AS remain
+         p.init_quota + IFNULL(t.tin,0) - IFNULL(o.tout,0) - IFNULL(a.cnt,0) AS remain
   FROM plan p
   LEFT JOIN (SELECT to_plan_id, SUM(amount) AS tin FROM transfer_log GROUP BY to_plan_id) t
          ON t.to_plan_id = p.plan_id
+  LEFT JOIN (SELECT from_plan_id, SUM(amount) AS tout FROM transfer_log GROUP BY from_plan_id) o
+         ON o.from_plan_id = p.plan_id
   LEFT JOIN (SELECT plan_id, COUNT(*) AS cnt FROM admission GROUP BY plan_id) a
          ON a.plan_id = p.plan_id
+  WHERE p.status = 1
+), ar AS (
+  SELECT p.year, p.ver, p.school_id, p.batch, ad.student_id, ad.total_score,
+         ad.vol_no, ad.tie_no, ad.grad_no, ad.seq_no, ad.plan_id,
+         IFNULL((
+           SELECT MAX(l.log_id) FROM bid_log l
+            WHERE l.run_id = ad.run_id AND l.plan_id = ad.plan_id
+              AND l.student_id = ad.student_id AND l.action = 'ADMIT'
+         ), 0) AS log_id
+  FROM admission ad
+  JOIN plan p ON p.plan_id = ad.plan_id AND p.status = 1
 ), r AS (
-  -- 末位考生：同一（学校，批次）内按实际投档录取日志最后写入的一条录取，
-  -- 不再用 plan_id DESC, seq_no DESC 冒充实际录取顺序；考生与分数取自同一行。
-  SELECT p.school_id, p.batch, ad.student_id, ad.total_score,
+  -- 末位考生：同一（学校，批次）内按实际投档录取日志的最大 log_id 确定，
+  -- 仅以顺序号 / 考生号作确定性兜底，考生与分数取自同一行。
+  SELECT year, ver, school_id, batch, student_id, total_score, vol_no, tie_no, grad_no,
          ROW_NUMBER() OVER (
-           PARTITION BY p.school_id, p.batch
-           ORDER BY IFNULL((
-             SELECT MAX(l.log_id) FROM bid_log l
-              WHERE l.run_id = ad.run_id AND l.plan_id = ad.plan_id
-                AND l.student_id = ad.student_id AND l.action = 'ADMIT'
-           ), 0) DESC, ad.plan_id DESC, ad.seq_no DESC
+           PARTITION BY year, ver, school_id, batch
+           ORDER BY log_id DESC, seq_no DESC, student_id DESC
          ) AS rn
-  FROM admission ad
-  JOIN plan p ON p.plan_id = ad.plan_id
+  FROM ar
+), mn AS (
+  SELECT year, ver, school_id, batch, total_score, tie_no,
+         ROW_NUMBER() OVER (
+           PARTITION BY year, ver, school_id, batch
+           ORDER BY total_score ASC, seq_no DESC, log_id DESC, student_id DESC
+         ) AS rn
+  FROM ar
 ), g AS (
-  SELECT p.school_id, p.batch, MIN(ad.total_score) AS min_score
-  FROM admission ad
-  JOIN plan p ON p.plan_id = ad.plan_id
-  GROUP BY p.school_id, p.batch
+  SELECT year, ver, school_id, batch, MIN(total_score) AS min_score
+  FROM ar
+  GROUP BY year, ver, school_id, batch
 )
 SELECT q.year, q.ver, q.school_id, q.batch,
        COUNT(*)          AS plan_cnt,
        SUM(q.eff_quota)  AS eff_quota,
        SUM(q.admitted)   AS admitted,
        SUM(q.remain)     AS remain,
-       MIN(g.min_score)  AS min_score,
-       MAX(CASE WHEN r.rn = 1 THEN r.student_id END)  AS last_student,
-       MAX(CASE WHEN r.rn = 1 THEN r.total_score END) AS last_score
+       COALESCE(MIN(g.min_score), '无') AS min_score,
+       COALESCE(MAX(CASE WHEN mn.rn = 1 THEN mn.tie_no END), '无') AS min_score_tie_no,
+       COALESCE(MAX(CASE WHEN r.rn = 1 THEN r.student_id END), '无') AS last_student,
+       COALESCE(MAX(CASE WHEN r.rn = 1 THEN r.total_score END), '无') AS last_score,
+       COALESCE(MAX(CASE WHEN r.rn = 1 THEN r.vol_no END), '无') AS last_vol_no,
+       COALESCE(MAX(CASE WHEN r.rn = 1 THEN r.tie_no END), '无') AS last_tie_no,
+       COALESCE(MAX(CASE WHEN r.rn = 1 THEN r.tie_no END), '无') AS last_student_tie_no
 FROM q
-LEFT JOIN g ON g.school_id = q.school_id AND g.batch = q.batch
-LEFT JOIN r ON r.school_id = q.school_id AND r.batch = q.batch AND r.rn = 1
+LEFT JOIN g  ON g.year = q.year AND g.ver = q.ver
+            AND g.school_id = q.school_id AND g.batch = q.batch
+LEFT JOIN mn ON mn.year = q.year AND mn.ver = q.ver
+            AND mn.school_id = q.school_id AND mn.batch = q.batch AND mn.rn = 1
+LEFT JOIN r  ON r.year = q.year AND r.ver = q.ver
+            AND r.school_id = q.school_id AND r.batch = q.batch AND r.rn = 1
 GROUP BY q.year, q.ver, q.school_id, q.batch;

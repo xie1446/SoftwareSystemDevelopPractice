@@ -25,7 +25,7 @@ def export(kind: str, run_id: int, format: str = "csv", fmt: str | None = None,
                        f"未知导出格式 {f}，可选 {', '.join(exports_service.FORMATS)}")
     run = snapshot_store.ensure_queryable(con, run_id)
     name = exports_service.filename(run, kind, f)
-    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"}
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"}
     if f == "xlsx":
         data = exports_service.build_xlsx(con, run_id, kind)
         return Response(content=data,

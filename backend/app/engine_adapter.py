@@ -41,12 +41,17 @@ def execute(con, run_id: int, progress=None, prestarted=False) -> dict:
     return _batch.execute(con, run_id, progress=progress, prestarted=prestarted)
 
 
+def continue_param_snapshot(con, *, year: int, ver: int, prev_run_id: int, scope: int) -> str:
+    return _batch.continue_param_snapshot(con, year=year, ver=ver,
+                                           prev_run_id=prev_run_id, scope=scope)
+
+
 def continue_run(con, *, year: int, ver: int, run_code: str, scope: int,
                  prev_run_id: int, prev_con=None, oper: str = "分批续跑",
-                 progress=None) -> dict:
+                 progress=None, prestarted_run_id: int | None = None) -> dict:
     return _batch.continue_run(con, year=year, ver=ver, run_code=run_code, scope=scope,
                                prev_run_id=prev_run_id, prev_con=prev_con, oper=oper,
-                               progress=progress)
+                               progress=progress, prestarted_run_id=prestarted_run_id)
 
 
 def rerun(con, orig_run_id: int, run_code: str | None = None, progress=None) -> dict:

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from ...repositories import runs as repo
 from ...schemas.requests import PrecheckIn, RunIn
@@ -24,7 +24,8 @@ def start_run(body: RunIn, con=Depends(get_conn)):
 
 
 @router.get("/runs")
-def list_runs(page: int = 1, size: int = 20, con=Depends(get_conn)):
+def list_runs(page: int = Query(1, ge=1), size: int = Query(20, ge=1),
+              con=Depends(get_conn)):
     return query_service.list_runs(con, page=page, size=size)
 
 

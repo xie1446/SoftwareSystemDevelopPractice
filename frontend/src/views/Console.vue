@@ -131,7 +131,7 @@ const balanceRows = computed(() =>
     return {
       ...p,
       transfer_out: tout,
-      actual_remain: p.actual_remain ?? p.remain - tout,
+      actual_remain: p.actual_remain ?? p.remain,
       label: `${p.school_id}-B${p.batch}-${p.category}${p.junior_id ? '-' + p.junior_id : ''}`
     }
   }) ?? []
@@ -410,7 +410,8 @@ onBeforeUnmount(stopPolling)
           <h3 class="section-title" style="margin: 0">余额面板（计划 × 名额）</h3>
           <span class="muted">
             初始 {{ balanceSummary.init }} ｜ 内部结转 {{ balanceSummary.tout }} ｜ 已录 {{ balanceSummary.admitted }} ｜
-            账面余额 {{ balanceSummary.remain }} ｜ <b>实际剩余 {{ balanceSummary.actualRemain }}</b>
+            净有效名额 {{ balanceSummary.eff }} ｜ <b>净余额 {{ balanceSummary.remain }}</b>
+            <span class="muted">（初始 {{ balanceSummary.init }} + 调入 {{ balanceSummary.tin }} − 调出 {{ balanceSummary.tout }} − 录取 {{ balanceSummary.admitted }}）</span>
           </span>
         </div>
         <PageState :loading="plans.loading.value" :error="plans.error.value" :empty="!balanceRows.length">
@@ -423,8 +424,9 @@ onBeforeUnmount(stopPolling)
             <el-table-column prop="transfer_out" label="转出" width="70" />
             <el-table-column prop="eff_quota" label="有效" width="70" />
             <el-table-column prop="admitted" label="已录" width="70" />
-            <el-table-column prop="remain" label="账面余" width="75" />
-            <el-table-column prop="actual_remain" label="实际余" width="75" />
+            <el-table-column prop="eff_quota" label="净有效名额" width="90" />
+            <el-table-column prop="admitted" label="录取" width="65" />
+            <el-table-column prop="remain" label="净余额" width="75" />
           </el-table>
         </PageState>
       </div>

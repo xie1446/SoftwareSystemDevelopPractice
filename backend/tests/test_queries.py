@@ -3,7 +3,10 @@
 from conftest import run_once
 
 SUMMARY_COLS = ["year", "ver", "school_id", "batch", "plan_cnt", "eff_quota", "admitted",
-                "remain", "min_score", "last_student", "last_score"]
+                "remain", "min_score", "last_student", "last_score",
+                "transfer_in", "transfer_out", "min_score_tie_no", "last_student_id",
+                "last_total_score", "last_vol_no", "last_tie_no", "last_student_tie_no",
+                "last_grad_no", "last_seq_no"]
 
 
 def test_track_unadmitted_reason_is_derived(client):
@@ -51,9 +54,10 @@ def test_stats_overview_matches_views(client):
     rid = run_once(client).json()["run_id"]
     d = client.get(f"/api/stats/overview?run_id={rid}").json()
     assert (d["plans"], d["init_quota"], d["eff_quota"], d["admitted"], d["remain"]) == \
-           (11, 34, 41, 15, 26)
+           (11, 34, 34, 15, 19)
     assert d["students"] == 16 and d["unadmitted"] == 1
-    assert d["rate"] == round(15 / 41, 4)
+    assert d["rate"] == round(15 / 34, 4)
+    assert d["actual_rate"] == d["rate"]
     assert d["reasons"][0]["code"] == "N-01"
 
 

@@ -105,12 +105,22 @@ def build_plans():
     return rows
 
 
-def main() -> int:
-    if not DB_PATH.exists():
-        print(f"[err ] 找不到数据库 {DB_PATH}，先跑 scripts/init_db.py")
+def main(argv: list[str] | None = None) -> int:
+    args = [] if argv is None else list(argv)
+    db_path = DB_PATH
+    if args:
+        if len(args) == 2 and args[0] == "--db":
+            db_path = pathlib.Path(args[1])
+        elif len(args) == 1 and args[0].startswith("--db="):
+            db_path = pathlib.Path(args[0].split("=", 1)[1])
+        else:
+            print("[err ] 用法：scripts/seed.py [--db PATH]")
+            return 2
+    if not db_path.exists():
+        print(f"[err ] 找不到数据库 {db_path}，先跑 scripts/init_db.py")
         return 1
 
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(db_path)
     con.execute("PRAGMA foreign_keys = ON")
     try:
         # 幂等：按外键反序清空
@@ -216,4 +226,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

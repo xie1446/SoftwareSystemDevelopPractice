@@ -39,6 +39,13 @@ def validate_candidate(con) -> dict:
     if missing:
         raise AppError("E-VAL-001", f"不是本系统的数据库，缺少：{', '.join(missing)}", 422)
 
+    ver_cnt = con.execute("SELECT COUNT(*) FROM sys_version").fetchone()[0]
+    if ver_cnt != 1:
+        raise AppError(
+            "E-VAL-001",
+            f"候选库包含 {ver_cnt} 个数据版本；系统同一数据库仅支持一个数据版本，拒绝切换",
+            422,
+        )
     row = con.execute(
         "SELECT year, ver, base_l, base_g1, grad_step, grad_cnt, ctrl_b1, ctrl_b2,"
         " ctrl_b3, ctrl_b4, seed, scale_cfg, status"

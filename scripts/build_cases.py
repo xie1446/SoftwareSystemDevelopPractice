@@ -23,6 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from engine.batch import run_engine  # noqa: E402
+from engine.precheck import data_hash  # noqa: E402
 from engine.reason import judge  # noqa: E402
 
 DB = ROOT / "data" / "case_slide.db"
@@ -63,11 +64,12 @@ EXPECT_REASON = {
 }
 
 
-def build() -> None:
-    DB.parent.mkdir(parents=True, exist_ok=True)
-    if DB.exists():
-        DB.unlink()
-    con = sqlite3.connect(DB)
+def build(db_path: pathlib.Path | str | None = None) -> None:
+    target = pathlib.Path(db_path) if db_path is not None else DB
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        target.unlink()
+    con = sqlite3.connect(target)
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript((ROOT / "sql" / "schema.sql").read_text(encoding="utf-8"))
     con.execute(
@@ -94,6 +96,9 @@ def build() -> None:
         "INSERT INTO volunteer (student_id, batch, vol_no, school_id, valid_flag)"
         " VALUES (?,?,?,?,1)",
         [(sid, b, v, s) for sid, (_sc, _j, _t, vols) in STUDENTS.items() for b, v, s in vols])
+    con.execute(
+        "UPDATE sys_version SET data_hash=? WHERE year=2027 AND ver=1",
+        (data_hash(con, 2027, 1),))
     con.commit()
     con.close()
 
@@ -286,6 +291,13 @@ def verify() -> dict:
               f"有效名额 {res['totals']['eff']} / 余额 {res['totals']['remain']}；"
               f"断言 {sum(1 for c in res['checks'] if c['ok'])}/{len(res['checks'])} PASS。"]
 
+    # 案例库交付状态：报告已生成，清空基准运行明细并刷新 data_hash，保证无 P-08/P-12 干扰
+    for t in ("admission", "bid_log", "transfer_log", "sim_run"):
+        con.execute(f"DELETE FROM {t}")
+    con.execute(
+        "UPDATE sys_version SET data_hash=? WHERE year=2027 AND ver=1",
+        (data_hash(con, 2027, 1),))
+    con.commit()
     con.close()
 
     # ---------- 三、调整志愿前后对照实验（仅修改单个考生志愿，重跑验证） ----------

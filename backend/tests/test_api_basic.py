@@ -23,8 +23,11 @@ def test_pagination_default_and_max(client):
     d = client.get("/api/schools").json()
     assert set(d) == {"items", "total", "page", "size"}
     assert d["page"] == 1 and d["size"] == 20
-    d2 = client.get("/api/schools?page=0&size=999").json()
+    d2 = client.get("/api/schools?page=1&size=999").json()
     assert d2["page"] == 1 and d2["size"] == 200
+    for q in ("page=0&size=20", "page=1&size=0"):
+        r = client.get(f"/api/schools?{q}")
+        assert r.status_code == 422 and r.json()["code"] == "E-VAL-001", (q, r.status_code, r.text)
 
 
 def test_not_found_error_body(client):

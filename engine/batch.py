@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import pathlib
 import sqlite3
 import sys
 
 try:                       # GBK 控制台下特殊字符不应让程序崩掉
     sys.stdout.reconfigure(errors="replace")
-except Exception:          # 已重定向或老版本解释器时忽略
+except (AttributeError, OSError, ValueError):  # 已重定向或老版本解释器时忽略
     pass
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -22,7 +23,7 @@ if str(ROOT) not in sys.path:
 
 from engine import check as check_mod                 # noqa: E402
 from engine import precheck, reason                   # noqa: E402
-from engine.candidate import fetch_candidates, grad_of, validate_params  # noqa: E402
+from engine.candidate import fetch_school_candidates, grad_of, validate_params  # noqa: E402
 from engine.quota import QuotaBook                        # noqa: E402
 from engine.transfer import run_transfer                  # noqa: E402
 
@@ -35,6 +36,8 @@ SELECT s.student_id, s.total_score, s.tie_no
   JOIN student  s ON s.student_id = z.student_id
   JOIN volunteer v ON v.student_id = s.student_id AND v.batch = 1 AND v.vol_no = 1
  WHERE z.school_id = :school_id
+   AND s.year = :year AND s.ver = :ver
+   AND s.status = 1
    AND z.qual_status = 1
    AND v.valid_flag = 1
    AND v.school_id = :school_id
@@ -69,9 +72,16 @@ def _emit(progress, **payload):
 
 
 def load_plans(con, year, ver):
+    """本次运行有效计划：plan.status=1 且所属高中与（二批）初中均为启用状态。"""
     cols = ("plan_id", "school_id", "batch", "category", "junior_id", "init_quota", "ctrl_line")
     return [dict(zip(cols, row)) for row in con.execute(
-        f"SELECT {', '.join(cols)} FROM plan WHERE year=? AND ver=? AND status=1 ORDER BY plan_id",
+        "SELECT p.plan_id, p.school_id, p.batch, p.category, p.junior_id, p.init_quota, p.ctrl_line"
+        " FROM plan p"
+        " JOIN school s ON s.school_id=p.school_id AND s.status=1 AND s.school_type='H'"
+        " LEFT JOIN school j ON j.school_id=p.junior_id"
+        " WHERE p.year=? AND p.ver=? AND p.status=1"
+        "   AND (p.junior_id IS NULL OR j.status=1)"
+        " ORDER BY p.plan_id",
         (year, ver))]
 
 
@@ -119,8 +129,9 @@ def _completed_batches_from_run(scope: int, param_json: str | None) -> list[int]
                 vals = [int(x) for x in obj["completed_batches"] if x in (1, 2, 3, 4)]
                 if vals:
                     return sorted(set(vals))
-        except Exception:
-            pass
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            logging.getLogger("engine.batch").warning(
+                "历史运行 param_json 解析失败，按无已完成批次处理：%s", exc)
     if scope == 0:
         return [1, 2, 3, 4]
     if scope in (1, 2, 3, 4):
@@ -128,7 +139,7 @@ def _completed_batches_from_run(scope: int, param_json: str | None) -> list[int]
     return []
 
 
-def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope, progress=None):
+def _run_scope_loop(con, run_id, *, year, ver, p, plans, by_batch, book, seq_map, scope, progress=None):
     """按指定 scope（0 完整；1-4 单批）推进投档与结转，返回 (本步轮次, 本步新增录取, 本步结转列表)。"""
     L, G1, STEP = p["L"], p["G1"], p["STEP"]
     bands = p["K"] + 1
@@ -150,7 +161,8 @@ def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope, pr
         for pl in by_batch[1]:
             floor_line = effective_ctrl(1, pl["ctrl_line"], L)
             rows = con.execute(ZZ_SQL, dict(school_id=pl["school_id"],
-                                            floor_line=floor_line)).fetchall()
+                                            floor_line=floor_line,
+                                            year=year, ver=ver)).fetchall()
             cands = [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
             if not cands:
                 continue
@@ -183,14 +195,33 @@ def _run_scope_loop(con, run_id, *, p, plans, by_batch, book, seq_map, scope, pr
         for b in batches:
             _emit(progress, stage="batch_start", batch=b, grad_no=0, vol_no=0,
                   plan_id=None, admitted=admitted, rounds=rounds)
+            school_plans: dict[str, list[dict]] = {}
+            for pl in by_batch[b]:
+                school_plans.setdefault(pl["school_id"], []).append(pl)
             for g in range(1, bands + 1):
                 for k in range(1, BATCH_CAP[b] + 1):
+                    cands_by_plan: dict[int, list[dict]] = {}
+                    for school_id, splans in school_plans.items():
+                        raw = fetch_school_candidates(
+                            con, run_id=run_id, year=year, ver=ver, batch=b,
+                            grad_no=g, vol_no=k, school_id=school_id,
+                            base_l=L, base_g1=G1, step=STEP)
+                        if not raw:
+                            continue
+                        if b == 2:
+                            jr_map = {pl["junior_id"]: pl for pl in splans}
+                            for c in raw:
+                                pl = jr_map.get(c["junior_id"])
+                                if pl is None:
+                                    continue
+                                if c["total_score"] < effective_ctrl(2, pl["ctrl_line"], L):
+                                    continue
+                                cands_by_plan.setdefault(pl["plan_id"], []).append(c)
+                        else:
+                            pid = splans[0]["plan_id"]
+                            cands_by_plan.setdefault(pid, raw)
                     for pl in by_batch[b]:
-                        eff_ctrl = effective_ctrl(b, pl["ctrl_line"], L)
-                        cands = fetch_candidates(
-                            con, run_id=run_id, batch=b, grad_no=g, vol_no=k,
-                            school_id=pl["school_id"], ctrl_line=eff_ctrl,
-                            base_l=L, base_g1=G1, step=STEP, junior_id=pl["junior_id"])
+                        cands = cands_by_plan.get(pl["plan_id"])
                         if not cands:
                             continue
                         if book.remain(pl["plan_id"]) <= 0:
@@ -290,7 +321,7 @@ def execute(con, run_id, progress=None, prestarted=False):
         rounds, admitted, transfers = 0, 0, []
         for b in completed_batches:
             r_b, a_b, t_b = _run_scope_loop(
-                con, run_id, p=p, plans=plans, by_batch=by_batch,
+                con, run_id, year=year, ver=ver, p=p, plans=plans, by_batch=by_batch,
                 book=book, seq_map=seq_map, scope=b, progress=progress,
             )
             rounds += r_b
@@ -298,7 +329,7 @@ def execute(con, run_id, progress=None, prestarted=False):
             transfers.extend(t_b)
     else:
         rounds, admitted, transfers = _run_scope_loop(
-            con, run_id, p=p, plans=plans, by_batch=by_batch,
+            con, run_id, year=year, ver=ver, p=p, plans=plans, by_batch=by_batch,
             book=book, seq_map=seq_map, scope=scope, progress=progress,
         )
 
@@ -333,12 +364,41 @@ def execute(con, run_id, progress=None, prestarted=False):
                         for r in results])
 
 
+def continue_param_snapshot(con, *, year, ver, prev_run_id, scope):
+    """构造续跑运行的参数快照（供服务层在保存输入快照前预建运行占位行使用）。"""
+    if scope not in (2, 3, 4):
+        raise RuntimeError(f"续跑目标批次只能是 2、3、4，收到 {scope}")
+    prev = con.execute(
+        "SELECT IFNULL(scope_batch, 0), param_json, year, ver, status FROM sim_run WHERE run_id=?",
+        (prev_run_id,)).fetchone()
+    if prev is None:
+        raise LookupError(f"找不到前序运行 {prev_run_id}")
+    if prev[4] != 2:
+        raise RuntimeError(f"前序运行 R{prev_run_id} 未完成，不能续跑")
+    if (prev[2], prev[3]) != (year, ver):
+        raise RuntimeError(f"前序运行版本 {prev[2]}-V{prev[3]} 与当前版本 {year}-V{ver} 不一致")
+    prev_batches = _completed_batches_from_run(prev[0], prev[1])
+    if not prev_batches or max(prev_batches) != scope - 1:
+        nxt = max(prev_batches) + 1 if prev_batches else 1
+        raise RuntimeError(
+            f"批次衔接不合法：前序已完成批次 {prev_batches}，下一步只能衔接第 {nxt} 批，"
+            f"不能直接跑第 {scope} 批")
+    param_obj = load_params(con, year, ver)
+    param_obj["continue_from"] = prev_run_id
+    param_obj["completed_batches"] = prev_batches + [scope]
+    return json.dumps(param_obj, ensure_ascii=False)
+
+
 def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
-                 prev_con=None, oper="分批续跑", progress=None):
+                 prev_con=None, oper="分批续跑", progress=None,
+                 prestarted_run_id=None):
     """基于前序分批运行继续执行下一批（1 -> 2+结转 -> 3 -> 4）。
 
     从 prev_con（默认为 con）继承 prev_run_id 的录取明细、结转流水与投档日志，
     在清空当前明细表并通过 12 项预检后，恢复名额账本并无缝衔接执行 scope 批。
+
+    prestarted_run_id（可选）：服务层已提前提交 status=1 的占位运行并保存了与该
+    run_id 绑定的输入快照，此时复用该运行行而不是另建新行。
     """
     if scope not in (2, 3, 4):
         raise ValueError(f"续跑目标批次只能是 2、3、4，收到 {scope}")
@@ -383,14 +443,27 @@ def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
     param_obj = load_params(con, year, ver)
     param_obj["continue_from"] = prev_run_id
     param_obj["completed_batches"] = completed_batches
+    param_json = json.dumps(param_obj, ensure_ascii=False)
 
-    run_id = new_run(
-        con, year=year, ver=ver, run_code=run_code, oper=oper,
-        mode=1, rerun_of=prev_run_id,
-        param_json=json.dumps(param_obj, ensure_ascii=False), scope=scope,
-    )
-    con.execute("UPDATE sim_run SET status=1, started_at=datetime('now','localtime')"
-                " WHERE run_id=?", (run_id,))
+    if prestarted_run_id is not None:
+        run_id = prestarted_run_id
+        row = con.execute(
+            "SELECT status, year, ver, scope_batch FROM sim_run WHERE run_id=?",
+            (run_id,)).fetchone()
+        if row is None:
+            raise RuntimeError(f"预启动运行 {run_id} 不存在")
+        if row[0] != 1 or row[1] != year or row[2] != ver or (row[3] or 0) != scope:
+            raise RuntimeError(f"预启动运行 {run_id} 状态或版本与续跑参数不一致")
+        con.execute(
+            "UPDATE sim_run SET param_json=?, rerun_of=?, oper=?, run_code=? WHERE run_id=?",
+            (param_json, prev_run_id, oper, run_code, run_id))
+    else:
+        run_id = new_run(
+            con, year=year, ver=ver, run_code=run_code, oper=oper,
+            mode=1, rerun_of=prev_run_id, param_json=param_json, scope=scope,
+        )
+        con.execute("UPDATE sim_run SET status=1, started_at=datetime('now','localtime')"
+                    " WHERE run_id=?", (run_id,))
 
     # 12 项预检
     items = precheck.run(con, year=year, ver=ver, run_id=run_id)
@@ -434,12 +507,15 @@ def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
     tin_map = {pid: amt for pid, amt in con.execute(
         "SELECT to_plan_id, SUM(amount) FROM transfer_log WHERE run_id=? GROUP BY to_plan_id",
         (run_id,))}
+    tout_map = {pid: amt for pid, amt in con.execute(
+        "SELECT from_plan_id, SUM(amount) FROM transfer_log WHERE run_id=? GROUP BY from_plan_id",
+        (run_id,))}
     adm_map = {pid: cnt for pid, cnt in con.execute(
         "SELECT plan_id, COUNT(*) FROM admission WHERE run_id=? GROUP BY plan_id",
         (run_id,))}
     for pl in plans:
         pid = pl["plan_id"]
-        book.add_plan(pid, pl["init_quota"], tin_map.get(pid, 0))
+        book.add_plan(pid, pl["init_quota"], tin_map.get(pid, 0), tout_map.get(pid, 0))
         book.get(pid).admitted = adm_map.get(pid, 0)
 
     seq_map = {pid: mx for pid, mx in con.execute(
@@ -447,7 +523,7 @@ def continue_run(con, *, year, ver, run_code, scope, prev_run_id,
         (run_id,))}
 
     rounds, batch_admitted, transfers = _run_scope_loop(
-        con, run_id, p=p, plans=plans, by_batch=by_batch,
+        con, run_id, year=year, ver=ver, p=p, plans=plans, by_batch=by_batch,
         book=book, seq_map=seq_map, scope=scope, progress=progress,
     )
 
@@ -504,12 +580,14 @@ def rerun(con, orig_run_id, run_code=None, progress=None):
     if not ver_row or ver_row[0] != 1:
         raise RuntimeError("原运行引用的版本已不生效，不能重跑（R-YX-02）")
     stored_hash = ver_row[1]
-    if stored_hash:
-        now_hash = precheck.data_hash(con, orig[0], orig[1])
-        if stored_hash != now_hash:
-            raise RuntimeError(
-                "数据哈希不一致，拒绝重跑：当前输入已不同于原运行冻结的输入快照；"
-                "请使用原运行输入快照重跑，或新建数据版本后重新运行")
+    if not stored_hash:
+        raise RuntimeError(
+            "数据版本缺少 data_hash 记录，无法确认输入与原运行一致，拒绝重跑")
+    now_hash = precheck.data_hash(con, orig[0], orig[1])
+    if stored_hash != now_hash:
+        raise RuntimeError(
+            "数据哈希不一致，拒绝重跑：当前输入已不同于原运行冻结的输入快照；"
+            "请使用原运行输入快照重跑，或新建数据版本后重新运行")
 
     for t in ("admission", "bid_log", "transfer_log"):
         con.execute(f"DELETE FROM {t}")
@@ -539,22 +617,49 @@ def compare_runs(con, a, b):
     for plan_id, qa, qb in con.execute(
             "SELECT p.plan_id,"
             " p.init_quota + IFNULL((SELECT SUM(amount) FROM transfer_log WHERE to_plan_id=p.plan_id AND run_id=?),0)"
+            " - IFNULL((SELECT SUM(amount) FROM transfer_log WHERE from_plan_id=p.plan_id AND run_id=?),0)"
             " - IFNULL((SELECT COUNT(*) FROM admission WHERE plan_id=p.plan_id AND run_id=?),0),"
             " p.init_quota + IFNULL((SELECT SUM(amount) FROM transfer_log WHERE to_plan_id=p.plan_id AND run_id=?),0)"
+            " - IFNULL((SELECT SUM(amount) FROM transfer_log WHERE from_plan_id=p.plan_id AND run_id=?),0)"
             " - IFNULL((SELECT COUNT(*) FROM admission WHERE plan_id=p.plan_id AND run_id=?),0)"
-            " FROM plan p ORDER BY p.plan_id", (a, a, b, b)):
+            " FROM plan p ORDER BY p.plan_id", (a, a, a, b, b, b)):
         if qa != qb:
             diffs.append(("余额", plan_id))
     return diffs
 
 
 def main(argv: list[str] | None = None):
-    argv = sys.argv[1:] if argv is None else argv
-    run_code = argv[0] if argv else "2027-V1-R01"
-    if not DB_PATH.exists():
-        print(f"[err ] 找不到数据库 {DB_PATH}")
+    args = [] if argv is None else list(argv)
+    db_path = DB_PATH
+    run_code = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--db":
+            if i + 1 >= len(args):
+                print("[err ] --db 缺少数据库路径")
+                return 2
+            db_path = ROOT / args[i + 1] if not pathlib.Path(args[i + 1]).is_absolute() \
+                else pathlib.Path(args[i + 1])
+            i += 2
+        elif a.startswith("--db="):
+            raw = a.split("=", 1)[1]
+            db_path = ROOT / raw if not pathlib.Path(raw).is_absolute() else pathlib.Path(raw)
+            i += 1
+        elif a.startswith("--"):
+            print(f"[err ] 未知参数 {a}；用法：engine/batch.py [run_code] [--db PATH]")
+            return 2
+        else:
+            if run_code is not None:
+                print("[err ] 只能指定一个 run_code")
+                return 2
+            run_code = a
+            i += 1
+    run_code = run_code or "2027-V1-R01"
+    if not db_path.exists():
+        print(f"[err ] 找不到数据库 {db_path}")
         return 1
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(db_path)
     con.execute("PRAGMA foreign_keys = ON")
     try:
         for t in ("admission", "bid_log", "transfer_log", "sim_run"):
@@ -573,18 +678,19 @@ def main(argv: list[str] | None = None):
         print(f"[ok  ] run_id={res['run_id']} 轮次={res['rounds']} "
               f"录取={res['admitted']} 结转={len(res['transfers'])} 笔/"
               f"{sum(x['amount'] for x in res['transfers'])} 个名额")
-        print(f"[ok  ] 初始 {t['init']} 转入 {t['tin']} 有效 {t['eff']} "
-              f"已录 {t['admitted']} 账面余 {t['remain']}")
+        print(f"[ok  ] 初始 {t['init']} 调入 {t['tin']} 净有效 {t['eff']} "
+              f"已录 {t['admitted']} 净余 {t['remain']}")
 
-        print("\n计划                     初  转  有  录  余")
+        print("\n计划                     初  调  出  录  净余")
         for row in con.execute(
             "SELECT p.school_id, p.batch, p.category, IFNULL(p.junior_id,'-'), p.init_quota,"
             " IFNULL((SELECT SUM(amount) FROM transfer_log t WHERE t.to_plan_id=p.plan_id),0),"
+            " IFNULL((SELECT SUM(amount) FROM transfer_log t WHERE t.from_plan_id=p.plan_id),0),"
             " IFNULL((SELECT COUNT(*) FROM admission a WHERE a.plan_id=p.plan_id),0)"
             "  FROM plan p ORDER BY p.batch, p.school_id, p.plan_id"):
-            sid, batch, cat, jr, init, tin, adm = row
+            sid, batch, cat, jr, init, tin, tout, adm = row
             label = f"{sid}-B{batch}-{cat}-{jr}"
-            print(f"{label:<24} {init:>2}  {tin:>2}  {init+tin:>2}  {adm:>2}  {init+tin-adm:>2}")
+            print(f"{label:<24} {init:>2}  {tin:>2}  {tout:>2}  {adm:>2}  {init+tin-tout-adm:>2}")
 
         print("\n未录取：")
         for row in con.execute(
@@ -609,4 +715,4 @@ def main(argv: list[str] | None = None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

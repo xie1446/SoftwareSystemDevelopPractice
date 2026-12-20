@@ -27,13 +27,16 @@ def _plan_of(con, *, year, ver, batch, school_id, junior_id):
     """把（批次, 志愿学校, 考生初中）解析成计划；二批按初中分子计划。"""
     if batch == 2:
         return con.execute(
-            "SELECT plan_id, init_quota, ctrl_line FROM plan"
-            " WHERE year=? AND ver=? AND batch=2 AND status=1"
-            "   AND school_id=? AND junior_id=?", (year, ver, school_id, junior_id)).fetchone()
+            "SELECT p.plan_id, p.init_quota, p.ctrl_line FROM plan p"
+            " JOIN school sc ON sc.school_id=p.school_id AND sc.status=1"
+            " JOIN school j  ON j.school_id=p.junior_id AND j.status=1"
+            " WHERE p.year=? AND p.ver=? AND p.batch=2 AND p.status=1"
+            "   AND p.school_id=? AND p.junior_id=?", (year, ver, school_id, junior_id)).fetchone()
     return con.execute(
-        "SELECT plan_id, init_quota, ctrl_line FROM plan"
-        " WHERE year=? AND ver=? AND batch=? AND status=1"
-        "   AND school_id=? AND category=? AND parent_id IS NULL",
+        "SELECT p.plan_id, p.init_quota, p.ctrl_line FROM plan p"
+        " JOIN school sc ON sc.school_id=p.school_id AND sc.status=1"
+        " WHERE p.year=? AND p.ver=? AND p.batch=? AND p.status=1"
+        "   AND p.school_id=? AND p.category=? AND p.parent_id IS NULL",
         (year, ver, batch, school_id, CAT_OF_BATCH[batch])).fetchone()
 
 
@@ -56,10 +59,11 @@ def judge(con: sqlite3.Connection, run_id: int, student_id: str) -> str:
             return "N-09"
 
         run = con.execute("SELECT year, ver FROM sim_run WHERE run_id=?", (run_id,)).fetchone()
-        stu = con.execute("SELECT junior_id, total_score FROM student WHERE student_id=?",
-                          (student_id,)).fetchone()
+        stu = con.execute(
+            "SELECT junior_id, total_score FROM student WHERE student_id=? AND status=1",
+            (student_id,)).fetchone()
         if run is None or stu is None:
-            raise LookupError(f"运行 {run_id} 或考生 {student_id} 不存在")
+            raise LookupError(f"运行 {run_id} 或有效考生 {student_id} 不存在")
         year, ver = run["year"], run["ver"]
         p = _params(con, year, ver)
         if stu["total_score"] < p["L"]:
@@ -104,7 +108,8 @@ def judge(con: sqlite3.Connection, run_id: int, student_id: str) -> str:
 
 def explain(con, run_id):
     """给所有人算一遍：{student_id: 原因码}，供导出和对账用。"""
-    ids = [r[0] for r in con.execute("SELECT student_id FROM student ORDER BY student_id")]
+    ids = [r[0] for r in con.execute(
+        "SELECT student_id FROM student WHERE status=1 ORDER BY student_id")]
     return {sid: judge(con, run_id, sid) for sid in ids}
 
 
@@ -185,8 +190,14 @@ def judge_many(con, run_id: int, student_ids) -> dict:
         plans2 = {}
         plans = {}
         for plan_id, batch, school_id, category, junior_id, ctrl_line, parent_id in con.execute(
-                "SELECT plan_id, batch, school_id, category, junior_id, ctrl_line, parent_id"
-                "  FROM plan WHERE year=? AND ver=? AND status=1 ORDER BY plan_id", (year, ver)):
+                "SELECT p.plan_id, p.batch, p.school_id, p.category, p.junior_id,"
+                "       p.ctrl_line, p.parent_id"
+                "  FROM plan p"
+                "  JOIN school sc ON sc.school_id=p.school_id AND sc.status=1"
+                "  LEFT JOIN school j ON j.school_id=p.junior_id"
+                " WHERE p.year=? AND p.ver=? AND p.status=1"
+                "   AND (p.junior_id IS NULL OR j.status=1)"
+                " ORDER BY p.plan_id", (year, ver)):
             if batch == 2:
                 key = (school_id, junior_id)
                 if key not in plans2:
@@ -208,7 +219,7 @@ def judge_many(con, run_id: int, student_ids) -> dict:
             marks = ",".join("?" * len(chunk))
             for sid, junior_id, score in con.execute(
                     f"SELECT student_id, junior_id, total_score FROM student"
-                    f" WHERE student_id IN ({marks})", chunk):
+                    f" WHERE status=1 AND student_id IN ({marks})", chunk):
                 students[sid] = (junior_id, score)
             last_sid = None
             bmap = None

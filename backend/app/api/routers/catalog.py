@@ -16,8 +16,17 @@ router = APIRouter(tags=["catalog"])
 
 @router.get("/schools")
 def schools(school_type: str | None = None, keyword: str | None = None,
-            page: int = 1, size: int = 20, con=Depends(get_conn)):
-    return repo.list_schools(con, school_type=school_type, keyword=keyword, page=page, size=size)
+            status: str | None = None, include_disabled: bool = False,
+            page: int = Query(1, ge=1), size: int = Query(20, ge=1),
+            con=Depends(get_conn)):
+    return repo.list_schools(con, school_type=school_type, keyword=keyword,
+                             status=status if status is not None else 1,
+                             include_disabled=include_disabled, page=page, size=size)
+
+
+@router.get("/schools/{school_id}")
+def school_detail(school_id: str, con=Depends(get_conn)):
+    return repo.get_school(con, school_id)
 
 
 @router.post("/schools", status_code=201)
@@ -79,7 +88,8 @@ def delete_plan(plan_id: int, con=Depends(get_conn)):
 
 @router.get("/students")
 def students(year: int, ver: int, junior_id: str | None = None, keyword: str | None = None,
-             page: int = 1, size: int = 20, con=Depends(get_conn)):
+             page: int = Query(1, ge=1), size: int = Query(20, ge=1),
+             con=Depends(get_conn)):
     return repo.list_students(con, year=year, ver=ver, junior_id=junior_id,
                               keyword=keyword, page=page, size=size)
 
@@ -133,7 +143,7 @@ def delete_qualification(student_id: str, school_id: str, con=Depends(get_conn))
 
 @router.get("/volunteers")
 def volunteers(student_id: str, con=Depends(get_conn)):
-    return {"items": repo.list_volunteers(con, student_id)}
+    return {"items": catalog_service.list_volunteers(con, student_id)}
 
 
 @router.post("/volunteers", status_code=201)

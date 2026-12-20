@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from ...services import query_service, run_service
 from ..deps import get_conn
@@ -25,10 +25,12 @@ def plan_admissions(plan_id: int, run_id: int, con=Depends(get_conn)):
 
 
 @router.get("/schools/{school_id}/result")
-def school_result(school_id: str, run_id: int, batch: int | None = None, con=Depends(get_conn)):
+def school_result(school_id: str, run_id: int, batch: int | None = Query(None, ge=1, le=4),
+                  con=Depends(get_conn)):
     return query_service.school_result(con, run_id, school_id, batch)
 
 
 @router.get("/juniors/{junior_id}/result")
-def junior_result(junior_id: str, run_id: int, batch: int | None = None, con=Depends(get_conn)):
+def junior_result(junior_id: str, run_id: int, batch: int | None = Query(None, ge=1, le=4),
+                  con=Depends(get_conn)):
     return query_service.junior_result(con, run_id, junior_id, batch)

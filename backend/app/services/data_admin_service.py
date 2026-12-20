@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -23,6 +24,8 @@ from ..core.errors import AppError
 from ..core.lock import run_guard
 from ..repositories import data_admin as repo
 from . import run_service
+
+logger = logging.getLogger(__name__)
 
 _GEN_PATTERNS = (
     re.compile(r"^zk_gen_\d+_\d+\.db$"),
@@ -37,6 +40,11 @@ def _main_db_path(con) -> Path:
     raise AppError("E-INTERNAL", "当前连接不是基于文件的运行库，无法切换", 500)
 
 
+def generated_name(seed: int, students: int) -> str:
+    """生成库文件名唯一入口，与 _GEN_PATTERNS 的 zk_gen_<seed>_<students>.db 规则保持一致。"""
+    return f"zk_gen_{seed}_{students}.db"
+
+
 def _is_generated_name(name: str) -> bool:
     return any(p.fullmatch(name) for p in _GEN_PATTERNS)
 
@@ -48,7 +56,8 @@ def _peek(path: Path) -> dict | None:
         con.execute("PRAGMA query_only = ON")
         con.row_factory = sqlite3.Row
         return repo.peek_summary(con)
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        logger.warning("读取生成库摘要失败 %s: %s", path, e)
         return None
     finally:
         if con is not None:
@@ -67,7 +76,8 @@ def list_generated(con) -> list[dict]:
             continue
         try:
             st = p.stat()
-        except OSError:
+        except OSError as e:
+            logger.warning("读取生成库文件信息失败 %s: %s", p, e)
             continue
         summary = _peek(p) or {}
         scale = None
@@ -117,7 +127,8 @@ def _restore(con: sqlite3.Connection, backup_file: Path) -> bool:
         bk.backup(con)
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return True
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        logger.error("从备份 %s 恢复运行库失败：%s", backup_file, e)
         return False
     finally:
         if bk is not None:
@@ -142,13 +153,15 @@ def use_generated(con, file: str) -> dict:
                 src.row_factory = sqlite3.Row
                 info = repo.validate_candidate(src)
             except sqlite3.Error as e:
-                raise AppError("E-VAL-001", f"生成库校验失败：{e}", 422)
+                logger.warning("读取生成库失败 file=%s: %s", src_path.name, e)
+                raise AppError("E-VAL-001", "生成库校验失败，文件损坏或不是有效的模拟数据版本库", 422)
             # 候选库必须通过同一套 P-01—P-12 预检（至少无阻塞项）才能切换，
             # 防止旧版生成器产物（如第四批高中带一二批计划）被设为运行库后才发现失败。
             try:
                 items = engine.precheck(src, year=info["year"], ver=info["ver"])
             except Exception as e:  # 预检本身异常同样拒绝切换
-                raise AppError("E-VAL-001", f"生成库预检执行失败，拒绝切换：{e}", 422)
+                logger.exception("生成库预检执行异常 file=%s", src_path.name)
+                raise AppError("E-VAL-001", "生成库预检执行失败，拒绝切换", 422)
             blocked = [i for i in items if i.get("level") == "阻塞" and not i.get("ok")]
             if blocked:
                 codes = "、".join(str(i.get("code")) for i in blocked)
@@ -162,6 +175,16 @@ def use_generated(con, file: str) -> dict:
                         for i in blocked
                     ]},
                 )
+            # 已有 data_hash 必须与库内实际内容一致；空哈希允许切换后在锁内补写
+            stored_row = src.execute(
+                "SELECT data_hash FROM sys_version WHERE year=? AND ver=?",
+                (info["year"], info["ver"])).fetchone()
+            stored_hash = stored_row[0] if stored_row and stored_row[0] else None
+            actual_hash = engine.data_hash(src, year=info["year"], ver=info["ver"])
+            if stored_hash and stored_hash != actual_hash:
+                raise AppError(
+                    "E-VAL-001", "生成库 data_hash 与库内实际数据不一致，文件可能被篡改或损坏，拒绝切换",
+                    422, {"file": src_path.name})
         except BaseException:
             if src is not None:
                 src.close()
@@ -175,7 +198,8 @@ def use_generated(con, file: str) -> dict:
             try:
                 backup_name = run_service.backup(con, prefix="zk_sim_switch")
             except (sqlite3.Error, OSError) as e:
-                raise AppError("E-DB-LOCKED", f"备份当前运行库失败，未切换：{e}", 409)
+                logger.warning("切换前备份当前运行库失败: %s", e)
+                raise AppError("E-DB-LOCKED", "备份当前运行库失败，未切换", 409)
             backup_file = backup_dir / backup_name
             # 3) 旧快照归档，避免新库 run_id 与旧快照串号
             if snap_dir.is_dir() and any(snap_dir.iterdir()):
@@ -197,11 +221,12 @@ def use_generated(con, file: str) -> dict:
                 try:
                     shutil.move(str(archived_path), str(snap_dir))
                     archived_path = None
-                except OSError:
-                    pass
+                except OSError as restore_err:
+                    logger.error("恢复归档快照目录失败 %s: %s", archived_path, restore_err)
+            logger.exception("切换运行库失败，尝试从备份恢复: %s", e)
             raise AppError(
                 "E-DB-LOCKED",
-                f"切换运行库失败（{'已从备份恢复原库' if restored else '请用备份 ' + backup_name + ' 恢复'}）：{e}",
+                f"切换运行库失败（{'已从备份恢复原库' if restored else '请用备份 ' + backup_name + ' 恢复'}）",
                 409,
             )
         finally:
@@ -213,8 +238,12 @@ def use_generated(con, file: str) -> dict:
             digest = engine.data_hash(con, year=info["year"], ver=info["ver"])
             hash_filled = repo.fill_data_hash(con, info["year"], info["ver"], digest) > 0
             con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as e:
+            logger.error("切换运行库后补写 data_hash 失败：%s", e)
+            raise AppError(
+                "E-INTERNAL",
+                f"运行库已切换但补写 data_hash 失败，请重新切换或使用备份 {backup_name} 恢复",
+                500, {"file": file, "backup": backup_name}) from e
 
     return {
         "ok": True,
@@ -250,15 +279,17 @@ def delete_generated(con, file: str) -> dict:
     except FileNotFoundError:
         raise AppError("E-NOT-FOUND", f"生成库 {path.name} 不存在", 404)
     except PermissionError as e:
-        raise AppError("E-DB-LOCKED", f"生成库 {path.name} 正被占用，无法删除：{e}", 409)
+        logger.warning("删除生成库被占用 file=%s: %s", path.name, e)
+        raise AppError("E-DB-LOCKED", f"生成库 {path.name} 正被占用，无法删除", 409)
     except OSError as e:
-        raise AppError("E-DB-LOCKED", f"删除生成库 {path.name} 失败：{e}", 409)
+        logger.warning("删除生成库失败 file=%s: %s", path.name, e)
+        raise AppError("E-DB-LOCKED", f"删除生成库 {path.name} 失败", 409)
     # SQLite 边车文件（正常生成库为 journal_mode=OFF，通常不存在；存在则一并清掉）
     for suffix in ("-wal", "-shm", "-journal"):
         sidecar = Path(str(path) + suffix)
         try:
             if sidecar.is_file():
                 sidecar.unlink()
-        except OSError:
-            pass
+        except OSError as e:
+            logger.warning("清理生成库边车文件失败 %s: %s", sidecar, e)
     return {"ok": True, "file": path.name}
