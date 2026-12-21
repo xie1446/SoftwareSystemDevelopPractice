@@ -1,13 +1,13 @@
 # tests_qa —— 独立 QA 回归测试文件夹
 
 本文件夹存放独立 QA 测试（Docker Compose 部署 + 黑盒接口探测 + 引擎脚本探测，
-2026-12-19 首轮、2026-12-20 复测报告修复）沉淀下来的回归测试，与 `tests/`（引擎测试）、
+2026-12-19 首轮、2026-12-20 复测报告修复、2026-12-21 生成器验收标准改造）沉淀下来的回归测试，与 `tests/`（引擎测试）、
 `backend/tests/`（后端接口测试）并列但不混放，可单独运行：
 
 ```powershell
 # 在仓库根目录
 .venv\Scripts\python.exe -m pytest -p no:warnings tests_qa --tb=short -o addopts='' -q
-# 当前预期：16 passed
+# 当前预期：17 passed
 ```
 
 运行依赖与 `backend/requirements.txt` 相同（fastapi / httpx / pytest 等），夹具见
@@ -18,7 +18,7 @@
 | 文件 | 覆盖范围 |
 |---|---|
 | `test_qa_api.py` | 接口层正式回归 14 条：复测报告 S2—S10 接口修复（未知版本 404、学校引用删除 409/软删隐藏、生成 seed/year/ver 校验与响应逻辑文件名、bucket 合法性、导出文件名编码、未知 `/api` 路由统一错误体、学校判重与 SQLite 文本脱敏、实验报告路径脱敏、跨类型结果/未知考生志愿/非法分页）、导出全量校验、重复 run_code 归档、reset 备份清理、未知版本预检 |
-| `test_qa_generator.py` | 数据生成器 `scripts/gen_bigdata.py` 的边界与默认规模契约（2 条，BUG-QA-08 已转正） |
+| `test_qa_generator.py` | 数据生成器 `scripts/gen_bigdata.py` 的边界与默认规模契约（3 条：自动前 10% G1 与 K 反算、默认 50% 配额、显式 `base_g1/grad_cnt` 覆盖；BUG-QA-08 已转正） |
 
 ## 历史问题闭环状态
 
@@ -35,4 +35,4 @@
 | BUG-QA-07 | 已修复：对照实验报告 `db` 仅返回逻辑文件名，不暴露绝对路径 | `test_experiment_report_hides_server_absolute_path` |
 
 > S1 预置实验库干净环境失败已由 `backend/tests/test_experiments.py::test_preset_s05_builds_missing_case_db_in_temp_dir` 覆盖；
-> 完整验收记录见 `docs/验收记录.md` 第 18 节。
+> 完整验收记录见 `docs/验收记录.md` 第 18 节与第 24 节（2026-12-21 生成器验收标准改造复验）。

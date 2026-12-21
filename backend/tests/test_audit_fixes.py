@@ -608,9 +608,11 @@ def test_generator_quota_ratio_and_realistic_structure(tmp_path):
     out2 = tmp_path / "g2.db"
     c1 = gen_bigdata.build(out1, n_stu=600, n_high=12, n_jun=8, seed=1234)
     c2 = gen_bigdata.build(out2, n_stu=600, n_high=12, n_jun=8, seed=1234)
-    assert c1["quota_ratio"] == 0.60
-    assert 0.55 <= c1["quota"] / c1["students"] <= 0.65
+    assert c1["quota_ratio"] == 0.50
+    assert 0.45 <= c1["quota"] / c1["students"] <= 0.55
+    assert c1["base_g1_auto"] is True
     assert c1["quota"] == c2["quota"] and c1["plans"] == c2["plans"]
+    assert c1["data_hash"] == c2["data_hash"]
     con = sqlite3.connect(out1)
     con.row_factory = sqlite3.Row
     try:
@@ -639,3 +641,29 @@ def test_generator_quota_ratio_and_realistic_structure(tmp_path):
         assert False, "应当拒绝非法配额比例"
     except ValueError:
         pass
+
+
+def test_generator_auto_g1_matches_catalog_first_gradient(tmp_path):
+    """生成器自动前 10% G1 必须与系统 /first-gradient 服务口径逐字段一致。"""
+    from scripts import gen_bigdata
+    from app.services import catalog_service
+    out = tmp_path / "g_g1.db"
+    c = gen_bigdata.build(out, n_stu=500, n_high=9, n_jun=6, seed=2027)
+    assert c["base_g1_auto"] is True
+    con = sqlite3.connect(out)
+    con.row_factory = sqlite3.Row
+    try:
+        preview = catalog_service.first_gradient(con, 2027, 1)
+        ver = con.execute(
+            "SELECT base_l, base_g1, grad_step, grad_cnt, scale_cfg FROM sys_version"
+            " WHERE year=2027 AND ver=1").fetchone()
+        assert preview["base_g1"] == c["base_g1"] == ver["base_g1"]
+        assert preview["students"] == c["students"] == 500
+        assert preview["target"] == c["g1_target"]
+        assert preview["included"] == c["g1_included"]
+        scale = json.loads(ver["scale_cfg"])
+        assert scale["g1_target"] == preview["target"]
+        assert scale["g1_included"] == preview["included"]
+        assert ver["grad_cnt"] == c["grad_cnt"]
+    finally:
+        con.close()

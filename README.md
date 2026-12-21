@@ -3,7 +3,7 @@
 《软件系统开发实践》课程设计。用四个批次、一条「梯度 → 志愿序号 → 分数」优先链和一次名额结转，
 模拟广州市公办普通高中的录取过程，并把任务书要求的五条系统约束 C1—C5 写成每次运行后自动执行的断言。
 
-**当前进度：阶段三（实现与集成）已完成，并已按任务书、阶段一规则及《复测问题汇总报告》完成业务正确性、数据一致性、接口契约与错误脱敏修复（含 2026-12-20 第二轮审计、S1—S11 复测修复及第三至第六轮独立审计修复）**。后端 43 个 `/api` 路径（60 个 HTTP 操作）、Vue 3 前端 12 个页面（数据 CRUD、版本参数配置、按批连续投档、历史快照回看、输入快照重跑、四级统计、原因下钻与 CSV/XLSX 导出）、**146 条自动化测试 + 16 条独立 QA 回归**、Docker Compose 部署（前端 8080，后端宿主机 8001）、重建后的 15 万规模库预检（P-01—P-12 阻塞 0）与完整投档压测（264.9 s，录取 90000 人，C1—C5 7/7 PASS）均已落地；见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md`、`docs/验收记录.md` 与 `docs/压测报告.md`。
+**当前进度：阶段三（实现与集成）已完成，并已按任务书、阶段一规则及《复测问题汇总报告》完成业务正确性、数据一致性、接口契约与错误脱敏修复（含 2026-12-20 第二轮审计、S1—S11 复测修复及第三至第六轮独立审计修复）**。后端 43 个 `/api` 路径（60 个 HTTP 操作）、Vue 3 前端 12 个页面（数据 CRUD、版本参数配置、按批连续投档、历史快照回看、输入快照重跑、四级统计、原因下钻与 CSV/XLSX 导出）、**172 条自动化测试 + 17 条独立 QA 回归**、Docker Compose 部署（前端 8080，后端宿主机 8001）均已落地。2026-12-21 已按最新验收标准改造 15 万模拟数据生成器并生成新验收库 `data/zk_gen_20261222_150000.db`：150000 考生、16686 计划、75000 初始名额（50%）、1200600 志愿、自动前 10% 第一梯度线 G1=693（K=5）、6000 条滑档特例（4%）；P-01—P-12 预检阻塞 0，完整投档 C1—C5 7/7 PASS，生成 61.87 s、完整投档 317.45 s（含内部预检与断言；目标 300 s、硬上限 600 s）、统计总览冷调用 16.62 s。详见 `docs/04_系统实现与集成说明书.md`、`docs/阶段三变更说明.md`、`docs/验收记录.md` 与 `docs/压测报告.md`。
 
 - 规则来源：阶段一《需求与计划阶段说明书》第 3 章 72 条规则（编号 PL / GR / ZZ / TD / TF / JZ / TJ / YX / JY）
 - 技术基线：Python 3.12 + SQLite 3.40+（见阶段一表27）。Python 只负责轮次调度与判分，
@@ -30,7 +30,7 @@ python -m venv .venv
 & ".venv\Scripts\python.exe" engine\batch.py         # 跑一次完整投档
 & ".venv\Scripts\python.exe" scripts\compare_expect.py    # 与 manual_expect_v1.json 逐格对比，应零差异
 & ".venv\Scripts\python.exe" scripts\rerun_check.py      # 同快照重跑，四类结果应逐条一致
-& ".venv\Scripts\python.exe" -m pytest -p no:warnings tests backend\tests -q   # 全量测试应全绿（当前 146 条）
+& ".venv\Scripts\python.exe" -m pytest -p no:warnings tests backend\tests -q   # 主测试集应全绿（当前 172 条）
 ```
 
 ## 一键启动（Docker）
@@ -72,14 +72,16 @@ docker compose up -d --build   # 前端 http://localhost:8080，后端健康检�
 后端与全量测试：
 
 ```powershell
-& ".venv\Scripts\python.exe" -m pytest -q tests backend\tests   # 146 passed（tests 43 + backend/tests 103）
+& ".venv\Scripts\python.exe" -m pytest -p no:warnings tests backend\tests --tb=short -o addopts='' -q   # 172 passed（tests 60 + backend/tests 112）
+& ".venv\Scripts\python.exe" -m pytest -p no:warnings tests_qa --tb=short -o addopts='' -q             # 17 passed（独立 QA 回归）
 ```
 
 大数据、脏数据导入与滑档对照实验：
 
 ```powershell
-& ".venv\Scripts\python.exe" scripts\gen_bigdata.py --out data\zk_big.db --students 150000 --schools 150 --juniors 500 --seed 2027 --base-l 500 --base-g1 650 --grad-step 40 --force
-& ".venv\Scripts\python.exe" scripts\stress_test.py       # 本机实测约 265 s，报告 docs/压测报告.md
+& ".venv\Scripts\python.exe" scripts\gen_bigdata.py --out data\zk_gen_20261222_150000.db --students 150000 --schools 150 --juniors 500 --seed 20261222 --base-l 500 --grad-step 40
+& ".venv\Scripts\python.exe" scripts\check_data.py --db data\zk_gen_20261222_150000.db   # V-01—V-08 全部 0 行
+# 完整投档验证应在独立副本上进行（run_engine 会写入运行/录取/日志明细，勿直接写回验收库）；本轮实测结果见 docs/压测报告.md
 & ".venv\Scripts\python.exe" scripts\build_cases.py       # 26 项对照（含 S05/S03 调整志愿实测）
 & ".venv\Scripts\python.exe" scripts\import_data.py --kind student --file tests\fixtures\s11\s11_bad_score.csv
 ```
@@ -186,7 +188,7 @@ data/zk_sim.db          运行时数据库，不进版本库（.gitignore 已挡
 1. `bid_log` 只记录决策点，轨迹接口对缺失日志的志愿标 `evidence=derived`、余额给 `null`，不伪造。
 2. `data/case_slide.db` 为聚焦志愿顺序的最小案例库，仅保留 P-11 非阻塞警告（界面显示 WARN），不作为计划切分验收数据。
 3. 阶段二说明书封面与分工表中的成员姓名、学号待各组员人工补填。
-4. 重建后的 15 万考生库（150 高中 / 500 初中 / 16760 计划 / 1200600 志愿）已完成 P-01—P-12 预检（阻塞 0）和完整四批投档压测：预检 16.0 s、`data_hash` 3.25 s、完整投档 264.9 s（11054 轮，录取 90000 人）、C1—C5 7/7 PASS，详见 `docs/压测报告.md`。
+4. 15 万考生验收库 `data/zk_gen_20261222_150000.db`（150 高中 / 500 初中 / 16686 计划 / 1200600 志愿 / G1=693 自动前 10% 边界 / K=5 / 75000 初始名额 / 6000 滑档特例）已完成 P-01—P-12 预检（阻塞 0）和完整投档验证：生成 61.87 s、预检 30.52 s、`data_hash` 5.83 s、完整投档 317.45 s（11493 轮，录取 74463 人，录取率 0.4964，未录取 75537 人）、C1—C5 7/7 PASS；明细与同环境对比见 `docs/压测报告.md`。旧 15 万基线库 `data/zk_big.db`（90000 名额、264.9 s 历史基线）保留未改；Docker 容器 `/tmp` 副本（源库从挂载盘复制 2.51 s，不改写挂载盘）实测完整投档 78.36 s、预检 10.85 s、C1—C5 7/7 PASS，未在 9p 挂载盘原地执行完整投档，口径详见 `docs/压测报告.md`。
 5. 本机 `.venv` 未安装 `openpyxl`，XLSX 导出走标准库 zipfile 最小实现；如需复杂样式/公式可安装 openpyxl，接口与首行口径不变。
 6. `summary` 导出在既有 11 列后追加净口径与末位考生扩展列，旧列序保持不变；只统计有效考生与有效计划（作废考生、停用计划不进入 active 口径）。当前未实现可选增强：停用计划操作人/时间留痕（R-PL-10）及细粒度权限/操作审计（R-YX-08、F-19）。
 7. 同一数据库只保留一个数据版本的完整口径（`POST /meta/versions` 在已有版本时返回 409 `E-CONFLICT`），切换版本使用独立数据库文件；二批子计划按（高中，初中）扁平存储，`plan.parent_id` 仅历史兼容保留并拒绝非空写入。
