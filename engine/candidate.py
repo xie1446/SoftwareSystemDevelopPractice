@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """候选集查询：每一轮投档，一条 SQL 捞出该轮全部候选人（对应说明书 4.4）。
 
-一个轮次 = (批次, 梯度档, 志愿序号, 计划)。候选条件：
+按 (批次, 梯度档, 志愿序号) 查询启用考生，再按计划分组。候选条件：
   1. 志愿指向该计划对应的高中，批次与志愿序号对得上，且志愿有效
   2. 二批还要满足「考生所属初中 = 子计划的初中」
   3. 总分落在该梯度档区间内，且不低于计划控制线与最低控制线 L
@@ -38,24 +38,41 @@ SELECT s.student_id, s.total_score, s.tie_no
 """
 
 
-SQL_SCHOOL_CANDIDATES = """
-SELECT s.student_id, s.total_score, s.tie_no, s.junior_id
-  FROM volunteer v
-  CROSS JOIN student s ON s.student_id = v.student_id
- WHERE v.batch = :batch
-   AND v.vol_no = :vol_no
-   AND v.valid_flag = 1
-   AND v.school_id = :school_id
-   AND s.year = :year
-   AND s.ver = :ver
+# 先筛选本梯度未录取考生，再按志愿主键定位唯一一条记录。
+# CROSS JOIN 固定 SQLite 的外层扫描，避免每个志愿序号都遍历整批志愿。
+SQL_ROUND = """
+SELECT s.student_id, s.total_score, s.tie_no, v.school_id, s.junior_id
+  FROM student s
+ CROSS JOIN volunteer v ON v.student_id = s.student_id
+ WHERE s.year = :year AND s.ver = :ver
    AND s.status = 1
    AND s.total_score >= :lo
    AND (:hi IS NULL OR s.total_score <= :hi)
-   AND s.total_score >= :base_l
    AND NOT EXISTS (SELECT 1 FROM admission a
                     WHERE a.run_id = :run_id AND a.student_id = s.student_id)
+   AND v.batch = :batch AND v.vol_no = :vol_no AND v.valid_flag = 1
  ORDER BY s.total_score DESC, s.tie_no ASC, s.student_id ASC
 """
+
+
+def fetch_round_candidates(con, *, run_id, year, ver, batch, grad_no, vol_no, plans_by_key,
+                           base_l, base_g1, step):
+    """同一轮每人至多一个志愿，分组后各计划仍保持分数与同分序号顺序。"""
+    lo, hi = grad_bounds(grad_no, base_l, base_g1, step)
+    rows = con.execute(SQL_ROUND, dict(run_id=run_id, year=year, ver=ver, batch=batch, vol_no=vol_no,
+                                       lo=lo, hi=hi))
+    grouped = {}
+    for sid, score, tie, school, junior in rows:
+        # 二批按初中隔离子计划，三四批只看高中和全市最低线。
+        plan = plans_by_key.get((school, junior if batch == 2 else None))
+        if plan is None:
+            continue
+        plan_id, ctrl_line = plan
+        if score < ctrl_line:
+            continue
+        grouped.setdefault(plan_id, []).append(
+            dict(student_id=sid, total_score=score, tie_no=tie))
+    return grouped
 
 
 def validate_params(base_l: int, base_g1: int, step: int, grad_cnt: int | None = None) -> int:
@@ -129,35 +146,6 @@ def fetch_candidates(
              year=year, ver=ver),
     ).fetchall()
     return [dict(student_id=r[0], total_score=r[1], tie_no=r[2]) for r in rows]
-
-
-def fetch_school_candidates(
-    con: sqlite3.Connection,
-    *,
-    run_id: int,
-    year: int,
-    ver: int,
-    batch: int,
-    grad_no: int,
-    vol_no: int,
-    school_id: str,
-    base_l: int,
-    base_g1: int,
-    step: int,
-) -> list[dict]:
-    """一次取出某高中在某 (批次, 梯度, 志愿) 的全部候选人。
-
-    同一高中的二批子计划共享一份志愿列表，按校查询后用 junior_id 分发到对应
-    子计划，可把二批的候选查询次数从“子计划数”降到“高中数”，结果与逐计划查询一致。
-    """
-    lo, hi = grad_bounds(grad_no, base_l, base_g1, step)
-    rows = con.execute(
-        SQL_SCHOOL_CANDIDATES,
-        dict(run_id=run_id, year=year, ver=ver, batch=batch, vol_no=vol_no,
-             school_id=school_id, lo=lo, hi=hi, base_l=base_l),
-    ).fetchall()
-    return [dict(student_id=r[0], total_score=r[1], tie_no=r[2], junior_id=r[3])
-            for r in rows]
 
 
 def main() -> int:
