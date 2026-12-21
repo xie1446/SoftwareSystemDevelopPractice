@@ -60,8 +60,9 @@ def judge(con: sqlite3.Connection, run_id: int, student_id: str) -> str:
 
         run = con.execute("SELECT year, ver FROM sim_run WHERE run_id=?", (run_id,)).fetchone()
         stu = con.execute(
-            "SELECT junior_id, total_score FROM student WHERE student_id=? AND status=1",
-            (student_id,)).fetchone()
+            "SELECT junior_id, total_score FROM student WHERE student_id=? AND status=1"
+            " AND (year,ver)=(SELECT year,ver FROM sim_run WHERE run_id=?)",
+            (student_id, run_id)).fetchone()
         if run is None or stu is None:
             raise LookupError(f"运行 {run_id} 或有效考生 {student_id} 不存在")
         year, ver = run["year"], run["ver"]
@@ -109,7 +110,8 @@ def judge(con: sqlite3.Connection, run_id: int, student_id: str) -> str:
 def explain(con, run_id):
     """给所有人算一遍：{student_id: 原因码}，供导出和对账用。"""
     ids = [r[0] for r in con.execute(
-        "SELECT student_id FROM student WHERE status=1 ORDER BY student_id")]
+        "SELECT student_id FROM student WHERE status=1"
+        " AND (year,ver)=(SELECT year,ver FROM sim_run WHERE run_id=?) ORDER BY student_id", (run_id,))]
     return {sid: judge(con, run_id, sid) for sid in ids}
 
 
@@ -219,7 +221,7 @@ def judge_many(con, run_id: int, student_ids) -> dict:
             marks = ",".join("?" * len(chunk))
             for sid, junior_id, score in con.execute(
                     f"SELECT student_id, junior_id, total_score FROM student"
-                    f" WHERE status=1 AND student_id IN ({marks})", chunk):
+                    f" WHERE status=1 AND student_id IN ({marks}) AND year=? AND ver=?", (*chunk, year, ver)):
                 students[sid] = (junior_id, score)
             last_sid = None
             bmap = None

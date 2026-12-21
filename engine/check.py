@@ -77,6 +77,7 @@ SELECT p.plan_id, p.year, p.ver, p.school_id, p.batch, p.category, p.junior_id,
                FROM transfer_log WHERE run_id = :r GROUP BY from_plan_id) tout ON tout.pid = p.plan_id
   LEFT JOIN (SELECT plan_id      AS pid, COUNT(*)    AS cnt
                FROM admission    WHERE run_id = :r GROUP BY plan_id)      adm  ON adm.pid  = p.plan_id
+ WHERE (p.year, p.ver) = (SELECT year, ver FROM sim_run WHERE run_id=:r)
  ORDER BY p.plan_id
 """
 
@@ -128,6 +129,8 @@ def check_c2(con, run_id, led) -> Result:
 ADM_SQL = """
 SELECT a.student_id, a.batch, a.vol_no, a.plan_id, a.grad_no,
        a.total_score, a.tie_no,
+       r.year AS run_year, r.ver AS run_ver, s.year AS student_year, s.ver AS student_ver,
+       p.year AS plan_year, p.ver AS plan_ver,
        p.school_id, p.category, p.junior_id, p.ctrl_line,
        p.status AS p_status, sc.status AS sc_status, j.status AS j_status,
        s.total_score AS s_score, s.tie_no AS s_tie, s.junior_id AS s_junior,
@@ -137,6 +140,7 @@ SELECT a.student_id, a.batch, a.vol_no, a.plan_id, a.grad_no,
        sv.base_l, sv.base_g1, sv.grad_step, sv.grad_cnt,
        sv.ctrl_b1, sv.ctrl_b2, sv.ctrl_b3, sv.ctrl_b4
   FROM admission a
+  JOIN sim_run     r ON r.run_id = a.run_id
   JOIN plan        p  ON p.plan_id = a.plan_id
   JOIN school      sc ON sc.school_id = p.school_id
   LEFT JOIN school j  ON j.school_id = p.junior_id
@@ -158,6 +162,12 @@ def check_c3(con, run_id) -> Result:
     for r in rows:
         d = dict(r)
         tag = f"{d['student_id']}->{d['school_id']}-B{d['batch']}"
+        # 不在 JOIN 中过滤异常录取，否则错版记录会直接漏检。
+        scope = (d["run_year"], d["run_ver"])
+        if (d["student_year"], d["student_ver"]) != scope:
+            bad.append(f"{tag} 考生年度或版本与运行不一致")
+        if (d["plan_year"], d["plan_ver"]) != scope:
+            bad.append(f"{tag} 计划年度或版本与运行不一致")
         if d["v_no"] is None:
             bad.append(f"{tag} 无对应志愿")                       # 志愿不存在
             continue
@@ -270,7 +280,9 @@ def check_c4(con, run_id, led) -> list[Result]:
                  "SELECT COUNT(*) FROM transfer_log t"
                  " JOIN plan f ON f.plan_id = t.from_plan_id"
                  " JOIN plan o ON o.plan_id = t.to_plan_id"
-                 " WHERE t.run_id=? AND (f.school_id <> o.school_id"
+                 " JOIN sim_run r ON r.run_id = t.run_id"
+                 " WHERE t.run_id=? AND (f.year <> r.year OR f.ver <> r.ver"
+                 "   OR o.year <> r.year OR o.ver <> r.ver OR f.school_id <> o.school_id"
                  "   OR o.school_id <> t.school_id OR o.batch <> 3 OR f.batch NOT IN (1, 2))",
                  (run_id,))
     if cross:

@@ -81,7 +81,7 @@ def _derive_reason(con, run, stu, vol, plan, grad, ver):
 def student_track(con: sqlite3.Connection, run_id: int, student_id: str) -> dict:
     run = snapshot_store.ensure_queryable(con, run_id)
     with snapshot_store.open_run_conn(con, run_id) as rcon:
-        stu = catalog_repo.get_student(rcon, student_id)
+        stu = catalog_repo.get_student(rcon, student_id, run=run)
         ver = catalog_repo.get_version(rcon, run["year"], run["ver"])
         grad = engine.grad_of(stu["total_score"], ver["base_l"], ver["base_g1"], ver["grad_step"])
         adm = first(rcon.execute(
@@ -178,8 +178,9 @@ def _display_plan_result(rows: list[dict], plan: dict, stat: dict | None = None)
 
 
 def plan_admissions(con, run_id: int, plan_id: int) -> dict:
+    run = snapshot_store.ensure_queryable(con, run_id)
     with snapshot_store.open_run_conn(con, run_id) as rcon:
-        plan = catalog_repo.get_plan(rcon, plan_id)
+        plan = catalog_repo.get_plan(rcon, plan_id, run=run)
         rows = run_repo.plan_admissions(rcon, run_id, plan_id)
         stat = stats_repo.plan_stat(rcon, run_id, plan_id)
         if stat:

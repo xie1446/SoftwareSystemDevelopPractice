@@ -103,7 +103,7 @@ def list_plans(con, *, year: int, ver: int, school_id=None, batch=None) -> list[
     return dicts(con.execute(sql, args))
 
 
-def get_plan(con, plan_id: int) -> dict:
+def get_plan(con, plan_id: int, *, run=None) -> dict:
     row = first(con.execute(
         "SELECT q.plan_id, q.year, q.ver, q.school_id, s.school_name, q.batch, q.category,"
         " q.junior_id, j.school_name AS junior_name, p.ctrl_line, p.init_quota,"
@@ -112,7 +112,7 @@ def get_plan(con, plan_id: int) -> dict:
         " FROM v_plan_quota q JOIN plan p ON p.plan_id=q.plan_id"
         " JOIN school s ON s.school_id=q.school_id LEFT JOIN school j ON j.school_id=q.junior_id"
         " WHERE q.plan_id=?", (plan_id,)))
-    if row is None:
+    if row is None or (run and (row["year"], row["ver"]) != (run["year"], run["ver"])):
         raise AppError("E-NOT-FOUND", f"计划 {plan_id} 不存在", 404)
     return row
 
@@ -135,13 +135,13 @@ def list_students(con, *, year: int, ver: int, junior_id=None, keyword=None,
     return page_result(items, total, p, s)
 
 
-def get_student(con, student_id: str):
+def get_student(con, student_id: str, *, run=None):
     row = first(con.execute(
         "SELECT s.student_id, s.name, s.junior_id, j.school_name AS junior_name,"
         " s.total_score, s.tie_no, s.year, s.ver, s.status"
         " FROM student s JOIN school j ON j.school_id=s.junior_id WHERE s.student_id=?",
         (student_id,)))
-    if row is None:
+    if row is None or (run and (row["year"], row["ver"]) != (run["year"], run["ver"])):
         raise AppError("E-NOT-FOUND", f"考生 {student_id} 不存在", 404)
     return row
 
@@ -179,7 +179,7 @@ def list_versions(con) -> list[dict]:
 def score_counts(con, year: int, ver: int):
     """按分数从高到低统计人数，复用考生表的年度、版本、分数索引。"""
     return con.execute(
-        "SELECT total_score, COUNT(*) FROM student WHERE year=? AND ver=?"
+        "SELECT total_score, COUNT(*) FROM student WHERE year=? AND ver=? AND status=1"
         " GROUP BY total_score ORDER BY total_score DESC", (year, ver)).fetchall()
 
 
