@@ -208,7 +208,33 @@ function defaultCtrlText(v: Version) {
   return `一${vals[0]} / 二${vals[1]} / 三${vals[2]} / 四${vals[3]}`
 }
 
+const calculatingG1 = ref(false)
+const gradientHint = ref('')
+
+async function calculateG1() {
+  const { year, ver } = versionForm
+  calculatingG1.value = true
+  try {
+    const data = await get<{ base_g1: number; students: number; target: number; included: number }>(
+      `/meta/versions/${year}/${ver}/first-gradient`
+    )
+    if (!versionDialog.value || year !== versionForm.year || ver !== versionForm.ver) return
+    if (data.base_g1 <= versionForm.base_l || !versionForm.grad_step) {
+      ElMessage.warning(`计算得到 G1 为 ${data.base_g1} 分。请确保 G1 高于最低控制线且步长为正，原参数已保留。`)
+      return
+    }
+    versionForm.base_g1 = data.base_g1
+    versionForm.grad_cnt = calcK.value
+    gradientHint.value = `共 ${data.students} 人，取第 ${data.target} 名的分数 ${data.base_g1} 分，含同分共 ${data.included} 人。保存后生效。`
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    calculatingG1.value = false
+  }
+}
+
 function editVersion(v: Version) {
+  gradientHint.value = ''
   versionForm.year = v.year
   versionForm.ver = v.ver
   versionForm.base_l = v.base_l
@@ -403,7 +429,11 @@ onMounted(() => {
           <el-input-number v-model="versionForm.base_l" :min="1" />
         </el-form-item>
         <el-form-item label="第一梯度线 G1">
-          <el-input-number v-model="versionForm.base_g1" :min="1" />
+          <el-input-number v-model="versionForm.base_g1" :min="1" @change="gradientHint = ''" />
+          <el-button style="margin-left: 8px" :loading="calculatingG1" @click="calculateG1">
+            按前 10% 计算
+          </el-button>
+          <div v-if="gradientHint" class="muted">{{ gradientHint }}</div>
         </el-form-item>
         <el-form-item label="梯度步长 Δ">
           <el-input-number v-model="versionForm.grad_step" :min="1" />
@@ -429,7 +459,7 @@ onMounted(() => {
       </el-form>
       <template #footer>
         <el-button @click="versionDialog = false">取消</el-button>
-        <el-button type="primary" :loading="versionSaving" @click="saveVersion">保存并校验</el-button>
+        <el-button type="primary" :loading="versionSaving" :disabled="calculatingG1" @click="saveVersion">保存并校验</el-button>
       </template>
     </el-dialog>
   </div>

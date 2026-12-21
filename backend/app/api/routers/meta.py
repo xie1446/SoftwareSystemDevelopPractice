@@ -26,6 +26,11 @@ def version(year: int, ver: int, con=Depends(get_conn)):
     return repo.get_version(con, year, ver)
 
 
+@router.get("/versions/{year}/{ver}/first-gradient")
+def first_gradient(year: int, ver: int, con=Depends(get_conn)):
+    return catalog_service.first_gradient(con, year, ver)
+
+
 @router.put("/versions/{year}/{ver}")
 def update_version(year: int, ver: int, body: VersionPatch, con=Depends(get_conn)):
     return catalog_service.update_version(

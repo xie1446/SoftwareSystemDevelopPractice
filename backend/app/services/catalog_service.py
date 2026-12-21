@@ -719,6 +719,24 @@ def _validate_version_payload(data: dict, existing: dict | None = None, creating
     return cur
 
 
+def first_gradient(con, year: int, ver: int) -> dict:
+    """预览第一梯度线，不自动改写版本参数。"""
+    repo.get_version(con, year, ver)
+    counts = repo.score_counts(con, year, ver)
+    total = sum(n for _, n in counts)
+    if total == 0:
+        raise AppError("E-VAL-001", "当前版本没有考生，无法计算第一梯度线", 400)
+
+    # 前 10% 人数向上取整，累计到边界分数时整组同分考生一起入档。
+    target = (total + 9) // 10
+    included = 0
+    for score, count in counts:
+        included += count
+        if included >= target:
+            break
+    return {"base_g1": score, "students": total, "target": target, "included": included}
+
+
 def create_version(con, data: dict) -> dict:
     with tx(con):
         if con.execute("SELECT 1 FROM sys_version WHERE year=? AND ver=?",
