@@ -1,0 +1,77 @@
+@startuml 01_usecase
+left to right direction
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 12
+skinparam ArrowColor #000000
+skinparam usecase {
+  BackgroundColor #FFFFFF
+  BorderColor #000000
+  FontColor #000000
+}
+skinparam actor {
+  BackgroundColor #FFFFFF
+  BorderColor #000000
+  FontColor #000000
+}
+skinparam package {
+  BackgroundColor #FFFFFF
+  BorderColor #808080
+  FontColor #000000
+}
+skinparam actorStyle stickman
+skinparam packageStyle rectangle
+
+actor "数据管理员" as A1
+actor "投档操作员" as A2
+actor "查询与检查人员" as A3
+
+package "数据准备" {
+  usecase "UC-01 维护学校信息" as U01
+  usecase "UC-02 维护招生计划（含切分与子计划）" as U02
+  usecase "UC-03 维护考生与同分序号" as U03
+  usecase "UC-04 维护自主招生资格与考核排名" as U04
+  usecase "UC-05 维护志愿" as U05
+  usecase "UC-06 批量导入与数据校验" as U06
+  usecase "UC-07 生成可复现模拟数据" as U07
+}
+package "投档执行与运行治理" {
+  usecase "UC-08 运行前预检" as U08
+  usecase "UC-09 执行批次投档" as U09
+  usecase "UC-10 执行名额结转" as U10
+  usecase "UC-11 查看运行进度与计划余额" as U11
+  usecase "UC-16 运行快照与版本管理" as U16
+  usecase "UC-17 分批续跑" as U17
+  usecase "UC-18 重置运行数据与快照备份" as U18
+}
+package "查询、统计与实验" {
+  usecase "UC-12 查询考生去向与志愿轨迹" as U12
+  usecase "UC-13 查询名单与余额" as U13
+  usecase "UC-14 统计报表与导出" as U14
+  usecase "UC-15 高分滑档对照实验" as U15
+}
+
+A1 --> U01
+A1 --> U02
+A1 --> U03
+A1 --> U04
+A1 --> U05
+A1 --> U06
+A1 --> U07
+
+A2 --> U08
+A2 --> U09
+A2 --> U10
+A2 --> U11
+A2 --> U16
+A2 --> U17
+A2 --> U18
+
+A3 --> U12
+A3 --> U13
+A3 --> U14
+A3 --> U15
+
+U07 -[hidden]-> U08
+U18 -[hidden]-> U12
+@enduml

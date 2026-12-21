@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, post, ApiError } from '../api/http'
@@ -74,7 +74,8 @@ const precheck = useAsync(async () => {
 const plans = useAsync(async () => {
   await meta.load()
   const d = await get<{ items: PlanRow[] }>('/plans', { year: meta.year, ver: meta.ver })
-  return d.items
+  // 计划列表只做只读汇总和分页展示，避免 Vue 为 1.6 万条计划逐项建立深层响应式代理。
+  return markRaw(d.items)
 })
 
 const latest = computed<RunRow | null>(() => runs.data.value?.items[0] ?? null)
@@ -125,28 +126,49 @@ const blockedItems = computed(() => {
   return d?.blocking ?? []
 })
 
-const balanceRows = computed(() =>
-  plans.data.value?.map((p) => {
-    const tout = p.transfer_out ?? 0
-    return {
-      ...p,
-      transfer_out: tout,
-      actual_remain: p.actual_remain ?? p.remain,
-      label: `${p.school_id}-B${p.batch}-${p.category}${p.junior_id ? '-' + p.junior_id : ''}`
-    }
-  }) ?? []
-)
+const balancePage = ref(1)
+const balanceSize = ref(50)
+const balanceTotal = computed(() => plans.data.value?.length ?? 0)
 
 const balanceSummary = computed(() => {
-  const rows = balanceRows.value
-  const init = rows.reduce((s, r) => s + r.init_quota, 0)
-  const tin = rows.reduce((s, r) => s + r.transfer_in, 0)
-  const tout = rows.reduce((s, r) => s + r.transfer_out, 0)
-  const eff = rows.reduce((s, r) => s + r.eff_quota, 0)
-  const admitted = rows.reduce((s, r) => s + r.admitted, 0)
-  const remain = rows.reduce((s, r) => s + r.remain, 0)
-  const actualRemain = rows.reduce((s, r) => s + r.actual_remain, 0)
+  const rows = plans.data.value ?? []
+  let init = 0
+  let tin = 0
+  let tout = 0
+  let eff = 0
+  let admitted = 0
+  let remain = 0
+  let actualRemain = 0
+  for (const p of rows) {
+    init += p.init_quota
+    tin += p.transfer_in
+    tout += p.transfer_out ?? 0
+    eff += p.eff_quota
+    admitted += p.admitted
+    remain += p.remain
+    actualRemain += p.actual_remain ?? p.remain
+  }
   return { init, tin, tout, eff, admitted, remain, actualRemain }
+})
+
+const pagedBalanceRows = computed(() => {
+  const rows = plans.data.value ?? []
+  const start = (balancePage.value - 1) * balanceSize.value
+  return rows.slice(start, start + balanceSize.value).map((p) => ({
+    ...p,
+    transfer_out: p.transfer_out ?? 0,
+    actual_remain: p.actual_remain ?? p.remain,
+    label: `${p.school_id}-B${p.batch}-${p.category}${p.junior_id ? '-' + p.junior_id : ''}`
+  }))
+})
+
+watch(balanceSize, () => {
+  balancePage.value = 1
+})
+
+watch(balanceTotal, (total) => {
+  const maxPage = Math.max(1, Math.ceil(total / balanceSize.value))
+  if (balancePage.value > maxPage) balancePage.value = maxPage
 })
 
 function stopPolling() {
@@ -414,8 +436,8 @@ onBeforeUnmount(stopPolling)
             <span class="muted">（初始 {{ balanceSummary.init }} + 调入 {{ balanceSummary.tin }} − 调出 {{ balanceSummary.tout }} − 录取 {{ balanceSummary.admitted }}）</span>
           </span>
         </div>
-        <PageState :loading="plans.loading.value" :error="plans.error.value" :empty="!balanceRows.length">
-          <el-table :data="balanceRows" size="small" max-height="360">
+        <PageState :loading="plans.loading.value" :error="plans.error.value" :empty="!balanceTotal">
+          <el-table :data="pagedBalanceRows" size="small" max-height="360">
             <el-table-column prop="label" label="计划" min-width="150" />
             <el-table-column prop="school_name" label="学校" min-width="120" />
             <el-table-column prop="ctrl_line" label="控制线" width="75" />
@@ -428,6 +450,14 @@ onBeforeUnmount(stopPolling)
             <el-table-column prop="admitted" label="录取" width="65" />
             <el-table-column prop="remain" label="净余额" width="75" />
           </el-table>
+          <el-pagination
+            v-model:current-page="balancePage"
+            v-model:page-size="balanceSize"
+            style="margin-top: 12px"
+            layout="total, sizes, prev, pager, next, jumper"
+            :page-sizes="[20, 50, 100]"
+            :total="balanceTotal"
+          />
         </PageState>
       </div>
     </PageState>

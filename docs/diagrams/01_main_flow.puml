@@ -1,0 +1,56 @@
+@startuml 01_main_flow
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 12
+skinparam activity {
+  BackgroundColor #FFFFFF
+  BorderColor #000000
+  FontColor #000000
+  DiamondBackgroundColor #FFFFFF
+  DiamondBorderColor #000000
+  StartColor #000000
+  EndColor #000000
+  ArrowColor #000000
+}
+skinparam partition {
+  BackgroundColor #FFFFFF
+  BorderColor #808080
+  FontColor #000000
+}
+
+start
+:建立 sim_run 记录：status=0；
+scope_batch ∈ {0,1,2,3,4}，续跑写入 completed_batches;
+:预检 P-01—P-12，engine.precheck.run;
+if (存在阻塞项 P-01—P-09 ?) then (是)
+  :status=3，remark 写预检摘要，不写明细;
+  stop
+else (否)
+endif
+:load_params 取 L、G1、STEP、K、CTRL；
+加载启用计划，建立 QuotaBook;
+partition "第一批 自主招生（scope ∈ {0,1}）" {
+  :单循环：计划按 plan_id 升序；每计划 ZZ_SQL 取资格有效、志愿 1 指向本校、总分达 max L 与 plan.ctrl_line 的考生，按 rank_no 升序试投；成功 ADMIT，余额用尽后写 N-08;
+}
+partition "第二批 名额分配（scope ∈ {0,2}）" {
+  :三重循环：梯度 g=1..K+1、志愿 k=1..3、计划按 plan_id 升序；SQL_ROUND 一次取全批候选并按 school+junior 解析唯一启用子计划;
+  :轮内按 总分 DESC、同分序号 ASC、考生编号 ASC 排序；门线 = max L 与 plan.ctrl_line；入轮前 remain≤0 时全写 N-07 不计轮次；否则 rounds+1 逐人 take，失败 N-08，成功 ADMIT;
+}
+partition "二批结束、三批开始前 唯一一次结转（scope ∈ {0,2,3}）" {
+  :run_transfer 按学校分组：target=该校第三批统招计划，sources=该校一批、二批 remain>0 的计划（按 batch、plan_id 升序）；逐来源 INSERT OR IGNORE transfer_log，首次插入时转入、调出并写 TRANS；重复执行不叠加;
+}
+partition "第三批 统招（scope ∈ {0,3}）" {
+  :三重循环：梯度 g=1..K+1、志愿 k=1..6、计划按 plan_id 升序；门线 = L；轮内候选排序与判定同第二批;
+}
+partition "第四批 统招（scope ∈ {0,4}）" {
+  :三重循环：梯度 g=1..K+1、志愿 k=1..6、计划按 plan_id 升序；门线 = L；三、四批余缺不互转;
+}
+:守恒与一致性校验 C1—C5（7 条断言），engine.check.verify;
+if (存在失败断言 ?) then (是)
+  :删除本次 run_id 的 admission、bid_log、transfer_log；status=3 并记录断言失败;
+  stop
+else (否)
+endif
+:status=2，remark 写预检摘要；service 保存运行快照与进度文件;
+stop
+@enduml

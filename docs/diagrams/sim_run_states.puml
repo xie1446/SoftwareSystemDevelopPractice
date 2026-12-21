@@ -1,0 +1,35 @@
+@startuml sim_run_states
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam stateBackgroundColor #FFFFFF
+skinparam stateBorderColor #1F4E79
+skinparam stateBorderThickness 1.3
+skinparam ArrowColor #1F4E79
+hide empty description
+title sim_run 状态流转：0 待运行 / 1 运行中 / 2 完成 / 3 失败（4 为 CHECK 保留值，现行实现不写入）
+
+state "0 待运行" as S0
+state "1 运行中" as S1
+state "2 完成" as S2
+state "3 失败" as S3
+
+[*] --> S0 : new_run()：INSERT sim_run（status=0）
+S0 -right-> S1 : execute()\nstatus 0→1，写 started_at
+S1 -right-> S2 : 预检无阻塞 ∧ C1—C5 全过\nstatus=2，remark=预检摘要
+S1 -down-> S3 : 预检有阻塞项（不写明细）\nstatus=3，remark=阻塞编号
+S1 -down-> S3 : C1—C5 失败 → 回滚本次明细\nstatus=3，remark=「断言失败：…」
+
+note right of S3
+  ck_run_status 允许 0—4；
+  实现只写 0 / 1 / 2 / 3，
+  4 为保留值不写入（D-05）。
+end note
+note bottom of S1
+  rerun / continue_run：新建一行运行（status=0 起），
+  rerun_of 指向原运行或前序运行，原运行行不变。
+  主库明细只保留最新一次运行；历史运行经
+  run_{run_id}.db 快照回看（snapshot_store.open_run_conn）。
+  POST /api/runs/reset：备份后清空运行四表与快照（不是状态流转）。
+end note
+@enduml

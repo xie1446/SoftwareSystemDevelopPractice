@@ -1,0 +1,63 @@
+@startuml er_model_run
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam packageStyle rectangle
+skinparam nodesep 20
+skinparam ranksep 40
+hide circle
+hide empty members
+skinparam classAttributeIconSize 0
+skinparam classBackgroundColor #FFFFFF
+skinparam classBorderColor #1F4E79
+skinparam classBorderThickness 1.4
+skinparam classHeaderBackgroundColor #D9E2F3
+skinparam classFontColor #1F1F1F
+skinparam classHeaderFontColor #FFFFFF
+skinparam packageBorderColor #7F7F7F
+skinparam packageBackgroundColor #F7F9FC
+package "(b) 运行与结果（外键引用：R8—R13）" {
+  entity "年度参数与数据版本  sys_version（子图 a）" as sys_version {
+    * year, ver : INTEGER  «PK»
+  }
+  entity "招生计划  plan（子图 a）" as plan {
+    * plan_id : INTEGER  «PK»
+  }
+  entity "模拟运行  sim_run" as sim_run {
+    * run_id : INTEGER  «PK»
+    --
+    run_code（UK）· year, ver（FK → sys_version）
+    scope_batch（0—4）· mode（1 首跑 / 2 重跑）
+    rerun_of（FK → sim_run，重跑或续跑的前序运行）
+    param_json · status（0—3；4 保留）· oper
+  }
+  entity "录取结果  admission" as admission {
+    * run_id, student_id  «PK»
+    --
+    run_id（FK → sim_run）· plan_id（FK → plan）
+    student_id（FK → student）· batch · grad_no
+    vol_no · seq_no · total_score · tie_no
+  }
+  entity "投档日志  bid_log" as bid_log {
+    * log_id : INTEGER  «PK»
+    --
+    run_id（FK → sim_run）· plan_id（FK → plan）
+    student_id（FK → student）· batch · grad_no · vol_no
+    action（ADMIT / REJECT / TRANS）· reason_code
+    quota_before · quota_after · seq_no
+  }
+  entity "结转流水  transfer_log" as transfer_log {
+    * run_id, from_plan_id, to_plan_id  «PK»
+    --
+    run_id（FK → sim_run）· school_id（FK → school）
+    from_plan_id, to_plan_id（FK → plan）
+    from_remain · amount · seq_no
+  }
+}
+sys_version ||--o{ sim_run : "R11 引用"
+sim_run ||--o{ admission : "R8 产生"
+sim_run ||--o{ bid_log : "R9 记录"
+sim_run ||--o{ transfer_log : "R10 记录"
+plan ||--o{ admission : "R12 落到"
+sim_run ||--o{ sim_run : "R13\n溯源"
+@enduml

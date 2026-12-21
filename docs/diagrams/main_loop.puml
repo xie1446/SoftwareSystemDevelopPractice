@@ -1,0 +1,43 @@
+@startuml main_loop
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor #1F4E79
+skinparam ActivityBorderThickness 1.3
+skinparam ActivityDiamondBackgroundColor #FFF2CC
+skinparam ActivityDiamondBorderColor #7F6000
+skinparam ArrowColor #1F4E79
+skinparam PartitionBorderColor #8EA9C1
+skinparam PartitionBackgroundColor #F3F7FB
+skinparam PartitionFontColor #1F4E79
+skinparam PartitionFontStyle bold
+skinparam defaultTextAlignment center
+
+title 投档主循环（engine/batch.py）：四批串行；二至四批批内三重循环；二批结束后结转一次
+start
+:预检 P-01—P-12（12 项）：任一阻塞 → status=3，不写任何明细；
+冻结余额 QuotaBook = init_quota（调入、调出、已录从 0 起）;
+partition "第一批 · 自主招生（代码 4-3）" {
+  :每所自招高中的有效 ZZ 计划：门线 = max(L, plan.ctrl_line)\n候选 = qual_status=1 ∧ 一批志愿 1 报本校 ∧ status=1 ∧ 总分 ≥ 门线\n按 zz.rank_no ASC 逐个取人：余额 > 0 → admission + ADMIT；否则 REJECT N-08;
+}
+partition "第二批 · 三重循环（b=2，上限 3，门线 max(L, plan.ctrl_line)；代码 4-4、4-5）" {
+  :外层 梯度档 g = 1 .. K+1（第 1 档 ≥ G1，末档下限 L）\n中层 志愿 k = 1 .. 3（三、四批 1 .. 6）\n内层 计划 p ∈ 本批有效计划（二批按（高中, 初中）子计划，三、四批按高中）;
+  :取候选集 SQL_ROUND：未录取 ∧ 本批 ∧ vol_no = k ∧ valid_flag = 1\n∧ 分数 ∈ 第 g 档 ∧ 总分 ≥ 门线\n排序：总分 DESC → 同分序号 ASC → 考生编号 ASC;
+  if (候选为空？) then (是)
+    :跳过：不写日志\n不计轮次;
+  elseif (进轮前余额 ≤ 0？) then (是)
+    :逐人写 REJECT N-07\n不计轮次;
+  else (否)
+    :轮次 + 1，按序逐个试投\n余额 > 0 → seq_no+1 → admission + ADMIT\n余额 = 0 → REJECT N-08（quota 前→后）;
+  endif
+}
+partition "结转 · 二批结束、三批开始前，仅一次（代码 4-6）" {
+  :每所三批高中：本校一批、二批余额 > 0 的有效计划 → 本校三批统招计划\nINSERT OR IGNORE transfer_log，写 TRANS 日志;
+}
+partition "第三、四批（b=3、4）：同三重循环，上限 6，门线 = L" {
+  :三批在结转之后执行，四批最后执行\n两批均按高中统一计划录取（不再按初中）;
+}
+:check.verify C1—C5（7 条）：失败 → 回滚本次明细并置 status=3；\n全过 → status=2，remark = 预检摘要;
+stop
+@enduml

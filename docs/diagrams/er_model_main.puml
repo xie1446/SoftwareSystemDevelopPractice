@@ -1,0 +1,73 @@
+@startuml er_model_main
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam packageStyle rectangle
+skinparam nodesep 20
+skinparam ranksep 40
+hide circle
+hide empty members
+skinparam classAttributeIconSize 0
+skinparam classBackgroundColor #FFFFFF
+skinparam classBorderColor #1F4E79
+skinparam classBorderThickness 1.4
+skinparam classHeaderBackgroundColor #D9E2F3
+skinparam classFontColor #1F1F1F
+skinparam classHeaderFontColor #FFFFFF
+skinparam packageBorderColor #7F7F7F
+skinparam packageBackgroundColor #F7F9FC
+package "(a) 主数据与计划（外键引用：R1—R7、R14）" {
+  entity "年度参数与数据版本  sys_version" as sys_version {
+    * year, ver : INTEGER  «PK»
+    --
+    base_l（L）· base_g1（G1）· grad_step（Δ）· grad_cnt（K）
+    ctrl_b1—ctrl_b4（兼容保留）· zz_rate · p2_rate
+    seed · scale_cfg · data_hash · status（1 生效）
+  }
+  entity "学校  school" as school {
+    * school_id : TEXT  «PK»
+    --
+    school_type（H/J）· recv_batch（3/4）
+    zz_flag · total_quota · status
+  }
+  entity "考生  student" as student {
+    * student_id : TEXT  «PK»
+    --
+    year, ver : FK → sys_version
+    junior_id : FK → school（J）
+    total_score · tie_no · status
+  }
+  entity "志愿  volunteer" as volunteer {
+    * student_id, batch, vol_no  «PK»
+    --
+    student_id : FK → student
+    school_id : FK → school
+    valid_flag · invalid_reason
+  }
+  entity "招生计划  plan" as plan {
+    * plan_id : INTEGER  «PK»
+    --
+    year, ver : FK → sys_version
+    school_id : FK → school（H）
+    junior_id : FK → school（J，仅二批子计划）
+    batch · category · init_quota · ctrl_line · status
+    parent_id：仅历史兼容（恒 NULL，接口拒绝非空）
+  }
+  entity "自主招生资格  zz_qualification" as zzq {
+    * student_id, school_id  «PK»
+    --
+    student_id : FK → student
+    school_id : FK → school
+    qual_status · rank_no
+  }
+}
+school ||--o{ student : "R1 归属"
+student ||--o{ volunteer : "R2 填报"
+school ||--o{ plan : "R3 开设"
+school ||--o{ plan : "R4 分配（子计划）"
+school ||--o{ zzq : "R5 授权"
+student ||--o{ zzq : "R6 获得"
+school ||--o{ volunteer : "R7 指向"
+sys_version ||--o{ student : "R14 版本限定"
+sys_version ||--o{ plan : "R14 版本限定"
+@enduml
