@@ -29,3 +29,31 @@ def test_stats_reasons_use_batch_path_and_keep_values(client):
     rs = client.get("/api/stats/reasons", params={"run_id": rid}).json()["items"]
     assert ov["reasons"] == rs
     assert rs[0]["code"] == "N-01" and rs[0]["count"] == 1
+
+def test_snapshot_reuses_codes_across_pages_and_stats(client, monkeypatch):
+    rid = run_once(client).json()["run_id"]
+    calls = []
+    judge = engine.judge_many
+
+    def record(con, run_id, ids):
+        calls.extend(ids)
+        return judge(con, run_id, ids)
+
+    monkeypatch.setattr(engine, "judge_many", record)
+    page = client.get(f"/api/runs/{rid}/result/unadmitted", params={"size": 1}).json()
+    assert len(calls) == len(page["items"]) == 1
+    params = {"run_id": rid}
+    overview = client.get("/api/stats/overview", params=params).json()
+    drill = client.get("/api/stats/reasons/N-01/students", params=params).json()
+    assert drill["items"] == overview["reasons"][0]["samples"]
+    assert len(calls) == len(set(calls)) == page["total"]
+
+
+def test_mutable_connection_does_not_share_codes(monkeypatch):
+    from app.services.stats_service import reason_codes
+
+    codes = iter(["N-01", "N-02"])
+    monkeypatch.setattr(engine, "judge_many", lambda *_: {"s": next(codes)})
+    con = object()
+    assert reason_codes(con, 1, ["s"]) == {"s": "N-01"}
+    assert reason_codes(con, 1, ["s"]) == {"s": "N-02"}

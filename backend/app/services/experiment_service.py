@@ -21,6 +21,7 @@ from ..repositories import runs as run_repo
 from ..repositories.base import dicts
 from ..schemas.requests import VolunteerIn
 from . import snapshot_store
+from .stats_service import reason_codes
 from .input_hash import refresh_data_hash
 
 CASE_SLIDE_DB = ROOT / "data" / "case_slide.db"
@@ -151,11 +152,9 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
         before_adm = _admissions(rcon, base_run_id)
         before_summary = _summary_map(rcon, base)
         students = _students_map(rcon, base)
-        before_reason = None if student_id in before_adm else engine.judge(rcon, base_run_id, student_id)
-        before_unadm_reasons = {
-            sid: engine.judge(rcon, base_run_id, sid)
-            for sid in students if sid not in before_adm
-        }
+        before_unadm_reasons = reason_codes(
+            rcon, base_run_id, [sid for sid in students if sid not in before_adm])
+        before_reason = before_unadm_reasons.get(student_id)
 
         exp_id = uuid.uuid4().hex[:12]
         EXPERIMENT_DIR.mkdir(parents=True, exist_ok=True)
@@ -186,11 +185,9 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
                            {"precheck": res.get("precheck")})
         after_adm = _admissions(copy, res["run_id"])
         after_summary = _summary_map(copy, base)
-        after_reason = None if student_id in after_adm else engine.judge(copy, res["run_id"], student_id)
-        after_unadm_reasons = {
-            sid: engine.judge(copy, res["run_id"], sid)
-            for sid in students if sid not in after_adm
-        }
+        after_unadm_reasons = reason_codes(
+            copy, res["run_id"], [sid for sid in students if sid not in after_adm])
+        after_reason = after_unadm_reasons.get(student_id)
         checks = engine.verify(copy, res["run_id"])
     finally:
         copy.close()

@@ -110,7 +110,7 @@ def _collect(rcon, run: dict, run_id: int, kind: str):
         cols = ["student_id", "student_name", "junior_id", "total_score", "tie_no",
                 "reason_code", "reason_title"]
         unadm = run_repo.unadmitted(rcon, run_id)
-        codes = stats_service.engine.judge_many(
+        codes = stats_service.reason_codes(
             rcon, run_id, [r["student_id"] for r in unadm])
         rows = []
         for r in unadm:

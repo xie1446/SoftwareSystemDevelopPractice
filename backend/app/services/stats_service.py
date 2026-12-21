@@ -31,9 +31,20 @@ LEVEL_CALIBER = {
 }
 
 
+def reason_codes(con, run_id: int, student_ids) -> dict[str, str]:
+    results = snapshot_store.snapshot_results(con, run_id)
+    ids = list(dict.fromkeys(student_ids))
+    # 同一快照的总览和分页可能同时到达，只计算尚未判码的考生。
+    with results.reason_lock:
+        missing = [sid for sid in ids if sid not in results.codes]
+        if missing:
+            results.codes.update(engine.judge_many(con, run_id, missing))
+        return {sid: results.codes[sid] for sid in ids}
+
+
 def _reason_groups(rcon, run_id: int):
     rows = repo.reason_counts(rcon, run_id)
-    codes = engine.judge_many(rcon, run_id, [r["student_id"] for r in rows])
+    codes = reason_codes(rcon, run_id, [r["student_id"] for r in rows])
     groups: dict[str, list[dict]] = {}
     for r in rows:
         code = codes[r["student_id"]]

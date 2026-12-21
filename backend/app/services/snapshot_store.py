@@ -15,6 +15,8 @@ import logging
 import pathlib
 import sqlite3
 import time
+from functools import lru_cache
+from threading import Lock
 from contextlib import contextmanager
 
 from ..core.errors import AppError
@@ -401,16 +403,46 @@ def ensure_queryable(con: sqlite3.Connection, run_id: int) -> dict:
     )
 
 
+class SnapshotConnection(sqlite3.Connection):
+    snapshot_key: tuple | None = None
+
+
+class SnapshotResults:
+    def __init__(self):
+        self.reason_lock = Lock()
+        self.codes: dict[str, str] = {}
+
+
+@lru_cache(maxsize=4)
+def _results(key, run_id):
+    # 只保留最近四个快照的计算结果，不持有连接。
+    return SnapshotResults()
+
+
+def snapshot_results(con, run_id):
+    key = getattr(con, "snapshot_key", None)
+    return _results(key, run_id) if key else SnapshotResults()
+
+
+def _file_key(path):
+    stat = path.stat()
+    return path, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 @contextmanager
 def open_run_conn(con: sqlite3.Connection, run_id: int):
     """获取可查询指定 run_id 完整明细/视图的连接：有快照优先读快照，保证输入冻结口径。"""
     ensure_queryable(con, run_id)
     snap_path = snapshot_db_path(con, run_id)
     if snap_path is not None and snap_path.exists():
+        key = _file_key(snap_path)
         snap_con = sqlite3.connect(f"file:{snap_path.as_posix()}?mode=ro", uri=True,
-                                   check_same_thread=False)
+                                   check_same_thread=False, factory=SnapshotConnection)
         snap_con.row_factory = sqlite3.Row
         try:
+            # 打开期间若文件被替换，本次读取不共享结果。
+            if key == _file_key(snap_path):
+                snap_con.snapshot_key = key
             yield snap_con
         finally:
             snap_con.close()

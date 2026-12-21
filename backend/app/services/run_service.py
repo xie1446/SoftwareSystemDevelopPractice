@@ -25,7 +25,7 @@ from ..core.errors import AppError
 from ..core.lock import run_guard
 from ..repositories import runs as repo
 from ..repositories.base import page_args, page_result
-from . import snapshot_store
+from . import snapshot_store, stats_service
 
 logger = logging.getLogger(__name__)
 
@@ -756,7 +756,7 @@ def checks(con, run_id: int) -> list[dict]:
 
 def _unadmitted_rows(con, run_id, *, limit=-1, offset=0):
     rows = repo.unadmitted(con, run_id, limit=limit, offset=offset)
-    codes = engine.judge_many(con, run_id, [row["student_id"] for row in rows])
+    codes = stats_service.reason_codes(con, run_id, [row["student_id"] for row in rows])
     for row in rows:
         row["reason_code"] = codes[row["student_id"]]
     return rows
