@@ -299,7 +299,7 @@ def get_run(con, run_id: int) -> dict:
                 "totals": run_repo.totals_from_summary(qsum),
                 "quota_summary": qsum,
                 "progress": run_repo.progress(rcon, run_id),
-                "checks": engine.verify(rcon, run_id),
+                "checks": snapshot_store.verified_checks(rcon, run_id),
             }
         return data
     qsum = run_repo.quota_summary(con, run_id)

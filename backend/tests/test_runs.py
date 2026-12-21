@@ -248,3 +248,28 @@ def test_transfer_rows_unique(client, db_path):
     assert len(rows) == 5 and sum(x[2] for x in rows) == 7
     assert len(set(pairs)) == len(pairs)
     con.close()
+
+def test_detail_and_result_share_snapshot_checks(client, monkeypatch):
+    from app import engine_adapter
+    from app.services import snapshot_store
+
+    run = run_once(client).json()
+    rid = run["run_id"]
+    calls = []
+    verify = engine_adapter.verify
+
+    def record(con, run_id):
+        calls.append(run_id)
+        return verify(con, run_id)
+
+    monkeypatch.setattr(engine_adapter, "verify", record)
+    url = f"/api/runs/{rid}"
+    assert client.get(url).json()["checks"] == run["checks"]
+    assert client.get(url + "/result").json()["checks"] == run["checks"]
+    assert calls == []
+
+    # 模拟进程重启，首次查看旧快照只补做一次校验。
+    snapshot_store._results.cache_clear()
+    assert client.get(url + "/result?include_lists=false").json()["checks"] == run["checks"]
+    assert client.get(url).json()["checks"] == run["checks"]
+    assert calls == [rid]

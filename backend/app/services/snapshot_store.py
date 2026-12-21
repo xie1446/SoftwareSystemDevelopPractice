@@ -19,6 +19,7 @@ from functools import lru_cache
 from threading import Lock
 from contextlib import contextmanager
 
+from .. import engine_adapter as engine
 from ..core.errors import AppError
 from ..repositories import runs as run_repo
 
@@ -223,7 +224,7 @@ def _version_hash(con: sqlite3.Connection, year: int, ver: int) -> str | None:
     return row[0] if row and row[0] else None
 
 
-def save_snapshot(con: sqlite3.Connection, run_id: int) -> dict:
+def save_snapshot(con: sqlite3.Connection, run_id: int, *, checks=None) -> dict:
     """在事务提交后保存本次运行的完整 SQLite 快照与轻量元数据；失败抛出 AppError。"""
     db_path = snapshot_db_path(con, run_id)
     meta_path = snapshot_meta_path(con, run_id)
@@ -240,6 +241,11 @@ def save_snapshot(con: sqlite3.Connection, run_id: int) -> dict:
                 500)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_backup(con, db_path)
+        # 普通投档直接备份刚通过引擎校验的库，沿用本次校验结果。
+        if checks:
+            results = _results(_file_key(db_path), run_id)
+            with results.check_lock:
+                results.checks = [dict(row) for row in checks]
         meta = _snapshot_meta_values(con, run_id, data_hash)
         _atomic_write_json(meta_path, meta)
         return meta
@@ -409,6 +415,8 @@ class SnapshotConnection(sqlite3.Connection):
 
 class SnapshotResults:
     def __init__(self):
+        self.check_lock = Lock()
+        self.checks: list[dict] | None = None
         self.reason_lock = Lock()
         self.codes: dict[str, str] = {}
 
@@ -422,6 +430,15 @@ def _results(key, run_id):
 def snapshot_results(con, run_id):
     key = getattr(con, "snapshot_key", None)
     return _results(key, run_id) if key else SnapshotResults()
+
+
+def verified_checks(con, run_id: int) -> list[dict]:
+    results = snapshot_results(con, run_id)
+    # 历史快照首次读取时校验，后续请求只复制结果。
+    with results.check_lock:
+        if results.checks is None:
+            results.checks = engine.verify(con, run_id)
+        return [dict(row) for row in results.checks]
 
 
 def _file_key(path):

@@ -188,7 +188,7 @@ def run_experiment(con, *, base_run_id: int, student_id: str, volunteers) -> dic
         after_unadm_reasons = reason_codes(
             copy, res["run_id"], [sid for sid in students if sid not in after_adm])
         after_reason = after_unadm_reasons.get(student_id)
-        checks = engine.verify(copy, res["run_id"])
+        checks = res["checks"]
     finally:
         copy.close()
 

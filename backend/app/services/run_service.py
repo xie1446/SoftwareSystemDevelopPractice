@@ -184,7 +184,7 @@ def _finalize_success(con: sqlite3.Connection, res: dict, main_id: int | None = 
     """运行成功提交后保存完成快照；保存失败必须把运行置为失败并抛出明确错误。"""
     rid = main_id if main_id is not None else res["run_id"]
     try:
-        snapshot_store.save_snapshot(con, rid)
+        snapshot_store.save_snapshot(con, rid, checks=res.get('checks'))
     except AppError as e:
         _discard_failed_run_details(con, rid)
         _mark_run_failed(con, rid, f"运行快照保存失败：{e.message}")
@@ -751,7 +751,7 @@ def reset(con: sqlite3.Connection) -> dict:
 
 def checks(con, run_id: int) -> list[dict]:
     with snapshot_store.open_run_conn(con, run_id) as rcon:
-        return engine.verify(rcon, run_id)
+        return snapshot_store.verified_checks(rcon, run_id)
 
 
 def _unadmitted_rows(con, run_id, *, limit=-1, offset=0):
@@ -787,7 +787,7 @@ def result(con, run_id: int, *, include_lists=True) -> dict:
         summary = repo.summary(rcon, run_id)
         qsum = repo.quota_summary(rcon, run_id)
         totals = repo.totals_from_summary(qsum)
-        chk = engine.verify(rcon, run_id)
+        chk = snapshot_store.verified_checks(rcon, run_id)
     run["admitted"] = totals["admitted"]
     run["has_snapshot"] = snapshot_store.has_snapshot(con, run_id)
     run["data_hash"] = run.get("data_hash") or qsum.get("data_hash")
