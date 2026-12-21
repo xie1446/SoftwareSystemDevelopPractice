@@ -116,7 +116,8 @@ def test_experiment_summary_uses_student_name(client, db_path):
     con = sqlite3.connect(db_path)
     con.row_factory = sqlite3.Row
     try:
-        summary = experiment_service._summary_map(con)
+        base = con.execute("SELECT year, ver FROM sim_run WHERE run_code=?", ("EXP-SUMMARY-1",)).fetchone()
+        summary = experiment_service._summary_map(con, base)
         names = {r[0] for r in con.execute("SELECT name FROM student")}
         ids = {r[0] for r in con.execute("SELECT student_id FROM student")}
         assert summary

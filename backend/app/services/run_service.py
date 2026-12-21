@@ -24,6 +24,7 @@ from ..core.config import BACKUP_DIR
 from ..core.errors import AppError
 from ..core.lock import run_guard
 from ..repositories import runs as repo
+from ..repositories.base import page_args, page_result
 from . import snapshot_store
 
 logger = logging.getLogger(__name__)
@@ -753,17 +754,39 @@ def checks(con, run_id: int) -> list[dict]:
         return engine.verify(rcon, run_id)
 
 
-def result(con, run_id: int) -> dict:
+def _unadmitted_rows(con, run_id, *, limit=-1, offset=0):
+    rows = repo.unadmitted(con, run_id, limit=limit, offset=offset)
+    codes = engine.judge_many(con, run_id, [row["student_id"] for row in rows])
+    for row in rows:
+        row["reason_code"] = codes[row["student_id"]]
+    return rows
+
+
+def result_page(con, run_id, kind, page, size):
+    run = snapshot_store.ensure_queryable(con, run_id)
+    page, size = page_args(page, size)
+    offset = (page - 1) * size
+    # 翻页只读对应快照的一页，不重新执行整套约束检查。
+    with snapshot_store.open_run_conn(con, run_id) as rcon:
+        total = rcon.execute("SELECT COUNT(*) FROM admission WHERE run_id=?", (run_id,)).fetchone()[0]
+        if kind == "details":
+            rows = repo.details(rcon, run_id, limit=size, offset=offset) if offset < total else []
+        else:
+            students = rcon.execute("SELECT COUNT(*) FROM student NOT INDEXED WHERE year=? AND ver=? AND status=1",
+                                    (run["year"], run["ver"])).fetchone()[0]
+            total = students - total
+            rows = _unadmitted_rows(rcon, run_id, limit=size, offset=offset) if offset < total else []
+    return page_result(rows, total, page, size)
+
+
+def result(con, run_id: int, *, include_lists=True) -> dict:
     run = snapshot_store.ensure_queryable(con, run_id)
     with snapshot_store.open_run_conn(con, run_id) as rcon:
-        details = repo.details(rcon, run_id)
-        unadm = repo.unadmitted(rcon, run_id)
-        reason_codes = engine.judge_many(rcon, run_id, [u["student_id"] for u in unadm])
-        for u in unadm:
-            u["reason_code"] = reason_codes[u["student_id"]]
+        details = repo.details(rcon, run_id) if include_lists else []
+        unadm = _unadmitted_rows(rcon, run_id) if include_lists else []
         summary = repo.summary(rcon, run_id)
-        totals = repo.totals(rcon, run_id)
         qsum = repo.quota_summary(rcon, run_id)
+        totals = repo.totals_from_summary(qsum)
         chk = engine.verify(rcon, run_id)
     run["admitted"] = totals["admitted"]
     run["has_snapshot"] = snapshot_store.has_snapshot(con, run_id)

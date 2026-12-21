@@ -120,28 +120,37 @@ def summary(con, run_id: int | None = None) -> list[dict]:
     return stats_repo.result_summary(con, rid)
 
 
-def details(con, run_id: int) -> list[dict]:
+def details(con, run_id: int, *, limit=-1, offset=0) -> list[dict]:
+    if limit < 0:
+        return dicts(con.execute(
+            "SELECT * FROM v_bid_detail WHERE run_id=? ORDER BY batch, plan_id, seq_no", (run_id,)))
+    # 先从录取表定位本页考号，再关联学校和姓名，避免深分页时读取前面所有人的信息。
     return dicts(con.execute(
-        "SELECT run_id, student_id, student_name, junior_name, batch, grad_no, vol_no,"
-        " plan_id, school_id, school_name, category, junior_id, seq_no, total_score, tie_no"
-        " FROM v_bid_detail WHERE run_id=? ORDER BY batch, plan_id, seq_no", (run_id,)))
+        "SELECT * FROM v_bid_detail WHERE run_id=? AND student_id IN ("
+        " SELECT student_id FROM admission WHERE run_id=? ORDER BY batch, plan_id, seq_no"
+        " LIMIT ? OFFSET ?) ORDER BY batch, plan_id, seq_no", (run_id, run_id, limit, offset)))
 
 
-def unadmitted(con, run_id: int) -> list[dict]:
+def unadmitted(con, run_id: int, *, limit=-1, offset=0) -> list[dict]:
+    # 单版本库按分数索引回表会产生大量随机读取，顺序筛选后再排序。
     return dicts(con.execute(
         "SELECT s.student_id, s.name AS student_name, s.junior_id, j.school_name AS junior_name,"
-        " s.total_score, s.tie_no FROM student s JOIN school j ON j.school_id=s.junior_id"
+        " s.total_score, s.tie_no FROM student s NOT INDEXED JOIN school j ON j.school_id=s.junior_id"
         " JOIN sim_run r ON r.run_id=? AND s.year=r.year AND s.ver=r.ver"
         " WHERE s.status=1 AND NOT EXISTS"
         " (SELECT 1 FROM admission a WHERE a.run_id=? AND a.student_id=s.student_id)"
-        " ORDER BY s.total_score DESC, s.tie_no, s.student_id", (run_id, run_id)))
+        " ORDER BY s.total_score DESC, s.tie_no, s.student_id"
+        " LIMIT ? OFFSET ?", (run_id, run_id, limit, offset)))
 
 
 def totals(con, run_id: int | None = None) -> dict:
     rid = _resolve_run_id(con, run_id)
     if rid is None:
         return {"plans": 0, "init": 0, "tin": 0, "eff": 0, "admitted": 0, "remain": 0}
-    ov = stats_repo.overview(con, rid)
+    return totals_from_summary(quota_summary(con, rid))
+
+
+def totals_from_summary(ov: dict) -> dict:
     return {"plans": ov["plans"], "init": ov["init_quota"], "tin": ov["transfer_in"],
             "eff": ov["eff_quota"], "admitted": ov["admitted"], "remain": ov["remain"]}
 

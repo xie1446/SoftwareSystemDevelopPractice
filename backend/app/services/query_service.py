@@ -293,17 +293,19 @@ def get_run(con, run_id: int) -> dict:
     run = _enrich_run_row(con, run_repo.get_run(con, run_id))
     if run["status"] == 2 and run["viewable"]:
         with snapshot_store.open_run_conn(con, run_id) as rcon:
+            qsum = run_repo.quota_summary(rcon, run_id)
             data = {
                 "run": run,
-                "totals": run_repo.totals(rcon, run_id),
-                "quota_summary": run_repo.quota_summary(rcon, run_id),
+                "totals": run_repo.totals_from_summary(qsum),
+                "quota_summary": qsum,
                 "progress": run_repo.progress(rcon, run_id),
                 "checks": engine.verify(rcon, run_id),
             }
         return data
+    qsum = run_repo.quota_summary(con, run_id)
     return {
         "run": run,
-        "totals": run_repo.totals(con, run_id),
-        "quota_summary": run_repo.quota_summary(con, run_id),
+        "totals": run_repo.totals_from_summary(qsum),
+        "quota_summary": qsum,
         "progress": run_repo.progress(con, run_id),
     }
