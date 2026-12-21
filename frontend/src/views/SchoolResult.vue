@@ -54,9 +54,10 @@ const page = ref(1)
 const pageSize = 20
 
 const runs = useAsync(() => get<Page<RunRow>>('/runs', { page: 1, size: 50 }))
-const detail = useAsync(async () => {
+const detail = useAsync(async (isCurrent) => {
   if (!runId.value) {
     const d = await get<Page<RunRow>>('/runs', { page: 1, size: 50 })
+    if (!isCurrent()) return null
     runId.value = d.items.find((r) => r.status === 2 && r.viewable !== false)?.run_id ?? d.items[0]?.run_id ?? null
   }
   if (!runId.value) throw new Error('没有可查询的运行记录')

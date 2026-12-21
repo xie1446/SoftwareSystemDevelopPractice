@@ -40,9 +40,10 @@ const route = useRoute()
 const planId = computed(() => Number(route.params.id))
 const runId = ref<number | null>(route.query.run_id ? Number(route.query.run_id) : null)
 
-const detail = useAsync(async () => {
+const detail = useAsync(async (isCurrent) => {
   if (!runId.value) {
     const runs = await get<Page<RunRow>>('/runs', { page: 1, size: 50 })
+    if (!isCurrent()) return null
     runId.value = runs.items.find((r) => r.status === 2 && r.viewable !== false)?.run_id ?? null
   }
   if (!runId.value) throw new Error('没有可用的运行记录')

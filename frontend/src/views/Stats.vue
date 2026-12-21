@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { get } from '../api/http'
 import { useAsync } from '../composables/useAsync'
@@ -83,22 +84,37 @@ const drill = ref<{
   items: Array<Record<string, unknown>>
 }>({ open: false, code: '', title: '', total: 0, page: 1, size: 50, items: [] })
 const drillLoading = ref(false)
+let drillSequence = 0
+
+function resetDrill() {
+  drillSequence++
+  drillLoading.value = false
+  drill.value.open = false
+  drill.value.items = []
+}
 
 async function openReason(code: string, title: string, page = 1) {
   if (!runId.value) return
+  const id = ++drillSequence
   drillLoading.value = true
   try {
     const d = await get<{ code: string; title: string; total: number; page: number; size: number; items: Array<Record<string, unknown>> }>(
       `/stats/reasons/${code}/students`, { run_id: runId.value, page, size: 50 }
     )
-    drill.value = { open: true, ...d }
+    if (id === drillSequence) drill.value = { open: true, ...d }
+  } catch (error) {
+    if (id === drillSequence) {
+      ElMessage.error(error instanceof Error ? error.message : '未录取考生清单加载失败')
+    }
   } finally {
-    drillLoading.value = false
+    if (id === drillSequence) drillLoading.value = false
   }
 }
 
 async function loadAll() {
   if (!runId.value) return
+  resetDrill()
+  for (const request of [overview, levels, score, inversion]) request.reset()
   await Promise.all([overview.run(), levels.run(), score.run(), inversion.run()])
 }
 
@@ -173,6 +189,7 @@ watch(
 
 onMounted(async () => {
   await runList.run()
+  if (runId.value) return
   const qId = Number(route.query.run_id)
   if (qId) {
     runId.value = qId
@@ -437,7 +454,7 @@ onMounted(async () => {
       </PageState>
     </div>
 
-    <el-dialog v-model="drill.open" :title="`淘汰原因下钻 · ${drill.code} ${drill.title}`" width="820px">
+    <el-dialog v-model="drill.open" @close="resetDrill" :title="`淘汰原因下钻 · ${drill.code} ${drill.title}`" width="820px">
       <p class="muted">共 {{ drill.total }} 名未录取考生</p>
       <el-table :data="drill.items" size="small" max-height="420">
         <el-table-column prop="student_id" label="考生" width="95" />

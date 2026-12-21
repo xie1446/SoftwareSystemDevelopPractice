@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { get } from '../api/http'
 import { useAsync } from '../composables/useAsync'
@@ -106,9 +106,11 @@ function text(v: unknown) {
   return v === null || v === undefined || v === '' ? '无' : String(v)
 }
 
+watch(runId, result.reset, { flush: 'sync' })
+
 onMounted(async () => {
   await Promise.all([runs.run(), schools.run(), juniors.run()])
-  runId.value = (runs.data.value?.items ?? []).find((r) => r.status === 2 && r.viewable !== false)?.run_id ?? null
+  runId.value ??= (runs.data.value?.items ?? []).find((r) => r.status === 2 && r.viewable !== false)?.run_id ?? null
 })
 </script>
 

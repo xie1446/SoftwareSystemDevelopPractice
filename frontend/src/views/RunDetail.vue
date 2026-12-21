@@ -135,6 +135,10 @@ function openExport(kind: string) {
 }
 
 function loadAll() {
+  // 各区域独立返回，切换运行后先移除旧图表和名单。
+  for (const request of [result, admitted, unadmitted, overview, planStats, scoreDist]) {
+    request.reset()
+  }
   void result.run()
   admitted.load(1)
   unadmitted.load(1)

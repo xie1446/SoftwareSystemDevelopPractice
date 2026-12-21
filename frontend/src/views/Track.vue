@@ -10,9 +10,10 @@ const route = useRoute()
 const studentId = computed(() => String(route.params.id))
 const runId = ref<number | null>(route.query.run_id ? Number(route.query.run_id) : null)
 
-const track = useAsync(async () => {
+const track = useAsync(async (isCurrent) => {
   if (!runId.value) {
     const runs = await get<Page<RunRow>>('/runs', { page: 1, size: 1 })
+    if (!isCurrent()) return null
     runId.value = runs.items[0]?.run_id ?? null
   }
   if (!runId.value) throw new Error('没有可用的运行记录，请先执行投档')
