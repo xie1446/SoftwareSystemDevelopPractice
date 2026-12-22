@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { get } from '../api/http'
+import { useTablePage } from '../composables/useTablePage'
 import { useAsync } from '../composables/useAsync'
 import PageState from '../components/PageState.vue'
 import Chart from '../components/Chart.vue'
@@ -198,6 +199,9 @@ onMounted(async () => {
   }
   await loadAll()
 })
+const { page: levelPage, rows: levelRowsPage } = useTablePage(() => levelRows.value)
+const { page: planPage, rows: planRowsPage } = useTablePage(() => levels.data.value?.plan)
+const { page: inversionPage, rows: inversionRowsPage } = useTablePage(() => inversion.data.value?.items)
 </script>
 
 <template>
@@ -327,7 +331,7 @@ onMounted(async () => {
       </el-tabs>
       <p v-if="levels.data.value" class="muted">{{ levels.data.value.caliber[levelTab] }}</p>
       <PageState :loading="levels.loading.value" :error="levels.error.value" :empty="!levelRows.length">
-        <el-table :data="levelRows" size="small" max-height="420">
+        <el-table :data="levelRowsPage" size="small" max-height="420">
           <el-table-column v-if="levelTab !== 'school'" prop="batch" label="批次" width="65" />
           <el-table-column v-if="levelTab === 'plan'" label="计划" width="80">
             <template #default="{ row }">
@@ -369,13 +373,15 @@ onMounted(async () => {
             <template #default="{ row }">{{ text(row.last_tie_no) }}</template>
           </el-table-column>
         </el-table>
+        <el-pagination v-if="(levelRows?.length ?? 0) > 50" v-model:current-page="levelPage"
+          :total="levelRows?.length ?? 0" :page-size="50" layout="total, prev, pager, next" />
       </PageState>
     </div>
 
     <div class="section">
       <h3 class="section-title">计划明细（净有效名额 + 最低分 / 末位考生）</h3>
       <PageState :loading="levels.loading.value" :error="levels.error.value" :empty="!levels.data.value?.plan.length">
-        <el-table :data="levels.data.value?.plan ?? []" size="small" max-height="420">
+        <el-table :data="planRowsPage" size="small" max-height="420">
           <el-table-column label="ID" width="70">
             <template #default="{ row }">
               <router-link :to="`/plans/${row.plan_id}?run_id=${runId}`">{{ row.plan_id }}</router-link>
@@ -410,6 +416,8 @@ onMounted(async () => {
             <template #default="{ row }">{{ text(row.last_tie_no) }}</template>
           </el-table-column>
         </el-table>
+        <el-pagination v-if="(levels.data.value?.plan?.length ?? 0) > 50" v-model:current-page="planPage"
+          :total="levels.data.value?.plan?.length ?? 0" :page-size="50" layout="total, prev, pager, next" />
       </PageState>
     </div>
 
@@ -417,7 +425,7 @@ onMounted(async () => {
       <h3 class="section-title">倒挂分析（二批子计划 vs 三批统招，含末位考生）</h3>
       <PageState :loading="inversion.loading.value" :error="inversion.error.value"
         :empty="!inversion.data.value?.items.length" empty-text="没有倒挂记录">
-        <el-table :data="inversion.data.value?.items ?? []" size="small">
+        <el-table :data="inversionRowsPage" size="small">
           <el-table-column prop="school_id" label="学校" width="75" />
           <el-table-column prop="school_name" label="名称" min-width="120" />
           <el-table-column prop="junior_name" label="初中" min-width="120" />
@@ -451,6 +459,8 @@ onMounted(async () => {
             <template #default="{ row }">{{ text(row.b3_last_tie_no) }}</template>
           </el-table-column>
         </el-table>
+        <el-pagination v-if="(inversion.data.value?.items?.length ?? 0) > 50" v-model:current-page="inversionPage"
+          :total="inversion.data.value?.items?.length ?? 0" :page-size="50" layout="total, prev, pager, next" />
       </PageState>
     </div>
 

@@ -350,57 +350,6 @@ def gradient_buckets(con, run_id: int, base_l: int, base_g1: int, step: int, k: 
     return out
 
 
-def _last_for_plan(con, run_id: int, plan_id: int) -> dict:
-    row = first(con.execute(
-        "SELECT a.student_id, s.name AS student_name, a.total_score, a.vol_no, a.tie_no,"
-        " a.grad_no, a.seq_no"
-        " FROM admission a JOIN student s ON s.student_id=a.student_id"
-        " JOIN plan p ON p.plan_id=a.plan_id AND p.status=1"
-        " WHERE a.run_id=? AND a.plan_id=?"
-        " ORDER BY IFNULL((SELECT MAX(l.log_id) FROM bid_log l WHERE l.run_id=a.run_id"
-        "   AND l.plan_id=a.plan_id AND l.student_id=a.student_id AND l.action='ADMIT'),0) DESC,"
-        " a.seq_no DESC, a.student_id DESC LIMIT 1", (run_id, plan_id)))
-    return row or {}
-
-
-def _min_for_plan(con, run_id: int, plan_id: int) -> dict:
-    row = first(con.execute(
-        "SELECT a.student_id, a.total_score, a.tie_no"
-        " FROM admission a JOIN plan p ON p.plan_id=a.plan_id AND p.status=1"
-        " WHERE a.run_id=? AND a.plan_id=?"
-        " ORDER BY a.total_score ASC, a.seq_no DESC,"
-        "   IFNULL((SELECT MAX(l.log_id) FROM bid_log l WHERE l.run_id=a.run_id"
-        "     AND l.plan_id=a.plan_id AND l.student_id=a.student_id AND l.action='ADMIT'),0) DESC,"
-        "   a.student_id DESC LIMIT 1", (run_id, plan_id)))
-    return row or {}
-
-
-def _min_for_school_batch(con, run_id: int, school_id: str, batch: int) -> dict:
-    row = first(con.execute(
-        "SELECT a.student_id, a.total_score, a.tie_no"
-        " FROM admission a JOIN plan p ON p.plan_id=a.plan_id AND p.status=1"
-        " WHERE a.run_id=? AND p.school_id=? AND p.batch=?"
-        " ORDER BY a.total_score ASC, a.seq_no DESC,"
-        "   IFNULL((SELECT MAX(l.log_id) FROM bid_log l WHERE l.run_id=a.run_id"
-        "     AND l.plan_id=a.plan_id AND l.student_id=a.student_id AND l.action='ADMIT'),0) DESC,"
-        "   a.student_id DESC LIMIT 1", (run_id, school_id, batch)))
-    return row or {}
-
-
-def _last_for_school_batch(con, run_id: int, school_id: str, batch: int) -> dict:
-    row = first(con.execute(
-        "SELECT a.student_id, s.name AS student_name, a.total_score, a.vol_no, a.tie_no,"
-        " a.grad_no, a.seq_no"
-        " FROM admission a JOIN plan p ON p.plan_id=a.plan_id AND p.status=1"
-        " JOIN student s ON s.student_id=a.student_id"
-        " WHERE a.run_id=? AND p.school_id=? AND p.batch=?"
-        " ORDER BY IFNULL((SELECT MAX(l.log_id) FROM bid_log l WHERE l.run_id=a.run_id"
-        "   AND l.plan_id=a.plan_id AND l.student_id=a.student_id AND l.action='ADMIT'),0) DESC,"
-        " a.seq_no DESC, a.student_id DESC LIMIT 1",
-        (run_id, school_id, batch)))
-    return row or {}
-
-
 def inversion(con, run_id: int) -> list[dict]:
     rows = dicts(con.execute(
         "SELECT b2.school_id, s.school_name, b2.junior_id, j.school_name AS junior_name,"
@@ -427,11 +376,26 @@ def inversion(con, run_id: int) -> list[dict]:
         " WHERE b2.min2 > b3.min3"
         " ORDER BY diff DESC, b2.school_id, b2.junior_id",
         (run_id, run_id, run_id, run_id)))
+    if not rows:
+        return []
+
+    # 一次读取录取流水，只保留倒挂涉及的二批计划和三批学校。
+    by_plan: dict[int, list[dict]] = {r["plan_id"]: [] for r in rows}
+    by_school: dict[str, list[dict]] = {r["school_id"]: [] for r in rows}
+    for item in admitted_rows(con, run_id):
+        if item["plan_id"] in by_plan:
+            by_plan[item["plan_id"]].append(item)
+        elif item["batch"] == 3 and item["school_id"] in by_school:
+            by_school[item["school_id"]].append(item)
+
+    # 多个初中共享同一所高中的三批结果，最低分与末位分别按原规则取值。
+    third = {sid: (last_by_log(group) or {}, min_score_row(group) or {})
+             for sid, group in by_school.items()}
     for r in rows:
-        b2 = _last_for_plan(con, run_id, r["plan_id"])
-        b3 = _last_for_school_batch(con, run_id, r["school_id"], 3)
-        b2_min = _min_for_plan(con, run_id, r["plan_id"])
-        b3_min = _min_for_school_batch(con, run_id, r["school_id"], 3)
+        group = by_plan[r["plan_id"]]
+        b2 = last_by_log(group) or {}
+        b2_min = min_score_row(group) or {}
+        b3, b3_min = third[r["school_id"]]
         r.update({
             "b2_min_score_tie_no": b2_min.get("tie_no", NO_VALUE),
             "b3_min_score_tie_no": b3_min.get("tie_no", NO_VALUE),

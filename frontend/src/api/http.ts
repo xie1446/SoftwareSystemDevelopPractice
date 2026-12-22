@@ -23,7 +23,15 @@ export function qs(params: Query = {}): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api${path}`, init)
+  // 写入前后都清除缓存，避免写入期间发出的旧查询被继续复用。
+  const changesData = init?.method && init.method !== 'GET' && path !== '/precheck'
+  if (changesData) reports.clear()
+  const res = await fetch(`/api${path}`, init).finally(() => {
+    if (changesData) {
+      reports.clear()
+      reportChannel?.postMessage('invalidate')
+    }
+  })
   const ct = res.headers.get('content-type') || ''
   if (!res.ok) {
     let code = `HTTP-${res.status}`
@@ -41,7 +49,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.text()) as T
 }
 
-export const get = <T>(path: string, params?: Query) => request<T>(`${path}${qs(params)}`)
+// 仅复用只读报表，完整 URL 区分投档、分页和统计参数。限制条数避免长期占用内存。
+const reports = new Map<string, { expires: number; value: Promise<unknown> }>()
+let reportChannel: BroadcastChannel | undefined
+if (typeof BroadcastChannel !== 'undefined' && typeof window !== 'undefined') {
+  const channel = new BroadcastChannel('zk-reports')
+  channel.onmessage = () => reports.clear()
+  reportChannel = channel
+}
+
+export function get<T>(path: string, params?: Query): Promise<T> {
+  const url = path + qs(params)
+  if (!/^\/stats\/(overview|levels|score-distribution|inversion)$/.test(path)
+      && !/^\/runs\/\d+\/result$/.test(path)) return request<T>(url)
+
+  const cached = reports.get(url)
+  if (cached && cached.expires > Date.now()) return cached.value as Promise<T>
+
+  // 共享正在进行的请求。失败后允许立即重试，不影响同名新请求。
+  const value = request<T>(url)
+  reports.delete(url)
+  if (reports.size >= 10) reports.delete(reports.keys().next().value!)
+  const entry = { expires: Infinity, value }
+  reports.set(url, entry)
+  value.then(() => { entry.expires = Date.now() + 120_000 }, () => {
+    if (reports.get(url) === entry) reports.delete(url)
+  })
+  return value
+}
 
 export const post = <T>(path: string, body?: unknown) =>
   request<T>(path, {

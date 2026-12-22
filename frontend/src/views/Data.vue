@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { markRaw, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { del, get, post, put, upload } from '../api/http'
+import { useTablePage } from '../composables/useTablePage'
 import { useAsync } from '../composables/useAsync'
 import { useMetaStore } from '../stores/meta'
 import PageState from '../components/PageState.vue'
@@ -82,7 +83,7 @@ const planYear = ref(meta.year)
 const plans = useAsync(async () => {
   await meta.load()
   const d = await get<{ items: PlanRow[] }>('/plans', { year: meta.year, ver: meta.ver, school_id: schoolFilter.value || undefined })
-  return d.items
+  return markRaw(d.items)
 })
 const schoolFilter = ref('')
 const planDialog = ref(false)
@@ -339,8 +340,9 @@ async function deleteQual(row: Record<string, unknown>) {
 }
 
 // ---------------- 志愿 ----------------
-const volunteerStudent = ref('K01')
+const volunteerStudent = ref('')
 const volunteers = useAsync(async () => {
+  if (!volunteerStudent.value.trim()) return []
   const d = await get<{ items: Array<Record<string, unknown>> }>('/volunteers', {
     student_id: volunteerStudent.value
   })
@@ -423,7 +425,7 @@ async function doImport() {
     const rep = await upload<Record<string, unknown>>(`/imports/${importKind.value}`, importFile.value)
     importReport.value = rep
     ElMessage.success(`导入完成：${rep.imported} 行，警告 ${rep.warning_count} 条（重复策略：${rep.duplicate_policy ?? 'reject'}）`)
-    await Promise.all([schools.run(), plans.run(), students.run(), quals.run()])
+    await loadTab()
   } catch (e) {
     const err = e as { message: string; detail?: { report?: Record<string, unknown> } }
     if (err.detail?.report) importReport.value = err.detail.report
@@ -443,11 +445,25 @@ function pagingStudent(p: number) {
   void students.run()
 }
 
+// 打开哪个标签就查询哪一类数据，避免隐藏的计划表阻塞学校列表。
+function loadTab() {
+  switch (tab.value) {
+    case 'plans': return plans.run()
+    case 'students': return students.run()
+    case 'quals': return quals.run()
+    case 'volunteers': return volunteers.run()
+    default: return schools.run()
+  }
+}
+watch(tab, loadTab)
+
 onMounted(async () => {
   await meta.load()
   planYear.value = meta.year
-  await Promise.all([schools.run(), plans.run(), students.run(), quals.run(), volunteers.run()])
+  await loadTab()
 })
+const { page: planPage, rows: planRowsPage } = useTablePage(() => plans.data.value)
+const { page: qualPage, rows: qualRowsPage } = useTablePage(() => quals.data.value)
 </script>
 
 <template>
@@ -459,7 +475,7 @@ onMounted(async () => {
     </div>
 
     <el-tabs v-model="tab" type="border-card">
-      <el-tab-pane label="学校" name="schools">
+      <el-tab-pane lazy label="学校" name="schools">
         <div class="toolbar">
           <el-input v-model="schoolKeyword" placeholder="按编号/名称搜索" style="width: 220px" clearable
             @keyup.enter="schools.run()" />
@@ -495,7 +511,7 @@ onMounted(async () => {
         </PageState>
       </el-tab-pane>
 
-      <el-tab-pane label="计划" name="plans">
+      <el-tab-pane lazy label="计划" name="plans">
         <div class="toolbar">
           <el-input v-model="schoolFilter" placeholder="按高中编号筛选" style="width: 160px" clearable
             @keyup.enter="plans.run()" />
@@ -503,7 +519,7 @@ onMounted(async () => {
           <el-button type="primary" @click="openPlan()">新增计划</el-button>
         </div>
         <PageState :loading="plans.loading.value" :error="plans.error.value" :empty="!plans.data.value?.length">
-          <el-table :data="plans.data.value ?? []" size="small" max-height="520">
+          <el-table :data="planRowsPage" size="small" max-height="520">
             <el-table-column prop="plan_id" label="ID" width="65" />
             <el-table-column prop="school_id" label="学校" width="75" />
             <el-table-column prop="batch" label="批次" width="60" />
@@ -524,10 +540,12 @@ onMounted(async () => {
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination v-if="(plans.data.value?.length ?? 0) > 50" v-model:current-page="planPage"
+            :total="plans.data.value?.length ?? 0" :page-size="50" layout="total, prev, pager, next" />
         </PageState>
       </el-tab-pane>
 
-      <el-tab-pane label="考生" name="students">
+      <el-tab-pane lazy label="考生" name="students">
         <div class="toolbar">
           <el-input v-model="studentKeyword" placeholder="按编号/姓名搜索" style="width: 220px" clearable
             @keyup.enter="students.run()" />
@@ -556,12 +574,12 @@ onMounted(async () => {
         </PageState>
       </el-tab-pane>
 
-      <el-tab-pane label="自招资格" name="quals">
+      <el-tab-pane lazy label="自招资格" name="quals">
         <div class="toolbar">
           <el-button type="primary" @click="openQual()">新增自招资格</el-button>
         </div>
         <PageState :loading="quals.loading.value" :error="quals.error.value" :empty="!quals.data.value?.length">
-          <el-table :data="quals.data.value ?? []" size="small">
+          <el-table :data="qualRowsPage" size="small">
             <el-table-column prop="school_id" label="高中" width="90" />
             <el-table-column prop="school_name" label="学校" min-width="130" />
             <el-table-column prop="rank_no" label="校内排名" width="90" />
@@ -576,10 +594,12 @@ onMounted(async () => {
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination v-if="(quals.data.value?.length ?? 0) > 50" v-model:current-page="qualPage"
+            :total="quals.data.value?.length ?? 0" :page-size="50" layout="total, prev, pager, next" />
         </PageState>
       </el-tab-pane>
 
-      <el-tab-pane label="志愿" name="volunteers">
+      <el-tab-pane lazy label="志愿" name="volunteers">
         <div class="toolbar">
           <el-input v-model="volunteerStudent" style="width: 180px" placeholder="考生编号" />
           <el-button @click="volunteers.run()">查询</el-button>

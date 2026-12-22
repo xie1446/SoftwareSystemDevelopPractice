@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { exportUrl, get } from '../api/http'
+import { useTablePage } from '../composables/useTablePage'
 import { useAsync } from '../composables/useAsync'
 import PageState from '../components/PageState.vue'
 import Chart from '../components/Chart.vue'
@@ -35,8 +36,8 @@ const overview = useAsync(() =>
   )
 )
 const planStats = useAsync(async () => {
-  const d = await get<{ items: PlanRow[] }>('/stats/plans', { run_id: runId.value })
-  return d.items
+  const d = await get<{ plan: PlanRow[] }>('/stats/levels', { run_id: runId.value })
+  return d.plan
 })
 const scoreDist = useAsync(async () => {
   const d = await get<{ items: Array<{ bucket: number; admitted: number; unadmitted: number }> }>(
@@ -68,16 +69,14 @@ const quotaSummary = computed(() => {
 })
 
 const rateOption = computed<EChartsOption>(() => {
-  const rows = [...(planStats.data.value ?? [])].sort((a, b) =>
-    `${a.school_id}-${a.batch}-${a.junior_id ?? ''}`.localeCompare(`${b.school_id}-${b.batch}-${b.junior_id ?? ''}`)
-  )
+  const rows = planRowsPage.value
   return {
     tooltip: { trigger: 'axis' },
     grid: { left: 48, right: 16, top: 38, bottom: 76 },
     xAxis: {
       type: 'category',
       data: rows.map((r) => `${r.school_id}-B${r.batch}${r.junior_id ? '-' + r.junior_id : ''}`),
-      axisLabel: { rotate: 45, fontSize: 10, interval: 0 }
+      axisLabel: { rotate: 45, fontSize: 10, interval: 'auto' }
     },
     yAxis: { type: 'value', name: '完成率(%)', max: 100 },
     series: [
@@ -149,6 +148,8 @@ function loadAll() {
 
 watch(runId, loadAll)
 onMounted(loadAll)
+const { page: planPage, rows: planRowsPage } = useTablePage(() => planStats.data.value)
+const { page: summaryPage, rows: summaryRowsPage } = useTablePage(() => result.data.value?.summary)
 </script>
 
 <template>
@@ -225,7 +226,7 @@ onMounted(loadAll)
               </el-button>
             </div>
           </div>
-          <el-table :data="result.data.value.summary" size="small" max-height="360">
+          <el-table :data="summaryRowsPage" size="small" max-height="360">
             <el-table-column label="学校" width="90">
               <template #default="{ row }">
                 <router-link :to="`/schools/${row.school_id}/result?run_id=${runId}&batch=${row.batch}`">
@@ -257,11 +258,13 @@ onMounted(loadAll)
               <template #default="{ row }">{{ displayScore(row.last_score) }}</template>
             </el-table-column>
           </el-table>
+          <el-pagination v-if="(result.data.value?.summary?.length ?? 0) > 50" v-model:current-page="summaryPage"
+            :total="result.data.value?.summary?.length ?? 0" :page-size="50" layout="total, prev, pager, next" />
         </div>
 
         <div class="section">
           <h3 class="section-title">计划级统计（可跳转计划名单）</h3>
-          <el-table :data="planStats.data.value ?? []" size="small" max-height="360">
+          <el-table :data="planRowsPage" size="small" max-height="360">
             <el-table-column label="计划" width="90">
               <template #default="{ row }">
                 <router-link :to="`/plans/${row.plan_id}?run_id=${runId}`">{{ row.plan_id }}</router-link>
@@ -281,13 +284,15 @@ onMounted(loadAll)
             <el-table-column prop="last_vol_no" label="末位志愿" width="85" />
             <el-table-column prop="last_tie_no" label="末位同分序号" width="115" />
           </el-table>
+          <el-pagination v-if="(planStats.data.value?.length ?? 0) > 50" v-model:current-page="planPage"
+            :total="planStats.data.value?.length ?? 0" :page-size="50" layout="total, prev, pager, next" />
         </div>
 
         <div class="section">
           <h3 class="section-title">图表</h3>
           <div class="chart-grid">
             <div>
-              <div class="muted">各计划名额完成率</div>
+              <div class="muted">各计划名额完成率（计划表第 {{ planPage }} 页）</div>
               <Chart :option="rateOption" />
             </div>
             <div>
